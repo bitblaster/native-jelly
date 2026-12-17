@@ -617,6 +617,9 @@ pub struct Session {
     /// The server fallback font text subtitles are drawn in, by file name; empty is Inter.
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     pub(crate) subtitle_font: String,
+    /// The player HUD shows the item's logo at the top left instead of its title.
+    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) player_logo: bool,
     /// **What the player does when an episode with a successor reaches its credits** — see
     /// [`NextEpisodeMode`]. Install-wide like [`Session::playback_quality`]. Absence is
     /// Countdown, which is what every build before the field did. Skipped at the default so a
@@ -763,6 +766,8 @@ struct CanonicalSessionPreferences {
     subtitle_position: SubtitlePosition,
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     subtitle_font: String,
+    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
+    player_logo: bool,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
@@ -815,6 +820,7 @@ impl Default for CanonicalSessionPreferences {
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
             subtitle_font: String::new(),
+            player_logo: false,
             next_episode_mode: NextEpisodeMode::Countdown,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
@@ -883,6 +889,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
         subtitle_font: session.subtitle_font.clone(),
+        player_logo: session.player_logo,
         next_episode_mode: session.next_episode_mode,
         skip_interval: session.skip_interval,
         root_back: session.root_back.clone(),
@@ -963,6 +970,7 @@ pub(crate) fn join_canonical(
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
         subtitle_font: preferences.subtitle_font,
+        player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
@@ -1002,6 +1010,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
         subtitle_font: preferences.subtitle_font,
+        player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
@@ -2434,6 +2443,13 @@ where
     Ok(serde_json::from_value::<String>(v).unwrap_or_default())
 }
 
+fn de_soft_player_logo<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
     *position == SubtitlePosition::default()
@@ -2749,6 +2765,16 @@ impl Session {
     pub(crate) fn with_subtitle_font(&self, font: &str) -> Self {
         let mut next = self.clone();
         next.subtitle_font = font.to_string();
+        next
+    }
+
+    pub(crate) fn player_logo(&self) -> bool {
+        self.player_logo
+    }
+
+    pub(crate) fn with_player_logo(&self, logo: bool) -> Self {
+        let mut next = self.clone();
+        next.player_logo = logo;
         next
     }
 

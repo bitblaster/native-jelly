@@ -684,6 +684,22 @@
     "value": "Extra Large",
     "description": "Subtitle size picker option: the largest client-rendered caption size."
   },
+  "settings.playback.player_title": {
+    "value": "Title during playback",
+    "description": "Playback setting: how the playing title is shown on the player controls."
+  },
+  "settings.playback.player_title.copy": {
+    "value": "Show the film's or show's logo at the top left instead of its title. Titles without a logo stay as text.",
+    "description": "Explanation under the title of the Title during playback picker."
+  },
+  "settings.playback.player_title.text": {
+    "value": "Text",
+    "description": "Picker option: the title is written as text (the default)."
+  },
+  "settings.playback.player_title.logo": {
+    "value": "Logo",
+    "description": "Picker option: the artwork logo is shown instead of the text title."
+  },
   "settings.playback.subtitle_position": {
     "value": "Subtitle position",
     "description": "Settings, consent or sign-in UI: how high above the bottom edge the client-rendered subtitle caption sits."

@@ -167,6 +167,7 @@ pub(crate) enum PreferenceCmd {
     SubtitleSize { size: crate::catalog::session::SubtitleSize, reply: std::sync::mpsc::Sender<bool> },
     SubtitlePosition { position: crate::catalog::session::SubtitlePosition, reply: std::sync::mpsc::Sender<bool> },
     SubtitleFont { font: String, reply: std::sync::mpsc::Sender<bool> },
+    PlayerTitle { logo: bool, reply: std::sync::mpsc::Sender<bool> },
     Language { language: nj_platform::i18n::Preference, reply: std::sync::mpsc::Sender<bool> },
 }
 
