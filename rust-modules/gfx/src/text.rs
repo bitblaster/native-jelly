@@ -27,7 +27,8 @@
 //! determines the texture — and the `ink_t`/`ink_b` cap-band machinery still measures one texture.
 //!
 //! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttf` → the
-//! television's own `/usr/share/fonts/DroidSansFallback.ttf`. The bundled face is the guarantee,
+//! television's own `/usr/share/fonts/DroidSansFallback.ttf`, with the bundled Arabic face ahead
+//! of that last one. The bundled CJK face is the guarantee,
 //! because a submission is graded on whatever firmware the reviewer happens to have; the system
 //! face behind it is free insurance, measured present on webOS 4.10.0 (2026-08-23: 11172/11172
 //! Hangul, 20902 Han, Kana, and — see below — no Hebrew and no Arabic).
@@ -60,13 +61,8 @@
 //! typographic compromise; an illegible ideograph is a defect, so bold runs use the regular
 //! fallback face.
 //!
-//! **RTL is out of scope.** No link of the chain has Hebrew or Arabic, and that is deliberate
-//! twice over: coverage is not support. Arabic needs joining and contextual shaping, Hebrew needs
-//! bidi reordering, and neither exists anywhere in this module — `TTF_RenderUTF8_Blended` in
-//! SDL2_ttf 2.0.x is a left-to-right advance loop with no shaper behind it. Adding a face without
-//! a shaper would turn tofu into fluent-looking WRONG text, which is harder to notice and worse to
-//! ship. `fontcov`'s `rtl_is_out_of_scope_and_stays_that_way` asserts the absence so this stays a
-//! decision rather than an oversight.
+//! **Arabic** is the one right-to-left script: [`crate::rtl`] shapes and reorders the string
+//! before the split, and the bundled subtitle face draws it. Hebrew still has no link here.
 use std::collections::hash_map::DefaultHasher;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -794,21 +790,26 @@ enum Link {
     /// releases; we have no images for them. This is precisely why link 2 is bundled rather than
     /// borrowed — this link is a bonus that may or may not exist, and the code treats it as such.
     Sys = 2,
+    /// The bundled Noto Sans Arabic the subtitles already ship, one weight. Draws the
+    /// presentation forms [`crate::rtl`] shapes Arabic into.
+    Arabic = 3,
 }
-const CHAIN: [Link; 3] = [Link::Base, Link::Cjk, Link::Sys];
+const CHAIN: [Link; 4] = [Link::Base, Link::Cjk, Link::Arabic, Link::Sys];
 
 /// The bundled fallback face, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
 const CJK_FONT: &str = "appfont-cjk.ttf";
 /// The television's pan-CJK fallback. Distinct from [`DROIDSANS`], which is the *Latin* face and a
 /// defect path: reaching this one is normal and expected on a Korean library.
 const DROIDSANS_FALLBACK: &str = "/usr/share/fonts/DroidSansFallback.ttf";
+const ARABIC_FONT: &str = "fonts/subs/NotoSansArabic-Bold.ttf";
 
 static mut FONTS_CJK: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
 static mut FONTS_SYS: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
+static mut FONTS_ARABIC: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
 /// Per-link coverage, read from the file's cmap on FIRST NEED and never again. `None` after
 /// `COV_TRIED` means the file is absent or unreadable, i.e. the link is empty.
-static mut COV: [Option<nj_base::fontcov::Coverage>; 3] = [None, None, None];
-static mut COV_TRIED: [bool; 3] = [false; 3];
+static mut COV: [Option<nj_base::fontcov::Coverage>; 4] = [None, None, None, None];
+static mut COV_TRIED: [bool; 4] = [false; 4];
 
 /// The ONE place a link's file is named — both the coverage read and the `TTF_OpenFont` go
 /// through it, so the two can never disagree about which file a link is.
@@ -820,6 +821,7 @@ fn link_file(link: Link) -> std::path::PathBuf {
         Link::Base => nj_base::paths::in_app_dir("appfont.ttf"),
         Link::Cjk => nj_base::paths::in_app_dir(CJK_FONT),
         Link::Sys => std::path::PathBuf::from(DROIDSANS_FALLBACK),
+        Link::Arabic => nj_base::paths::in_app_dir(ARABIC_FONT),
     }
 }
 
@@ -880,6 +882,7 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
     let sz = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
     let arr = match link {
         Link::Cjk => &mut *addr_of_mut!(FONTS_CJK),
+        Link::Arabic => &mut *addr_of_mut!(FONTS_ARABIC),
         _ => &mut *addr_of_mut!(FONTS_SYS),
     };
     let failed = &mut *addr_of_mut!(LINK_OPEN_FAILED);
@@ -934,9 +937,9 @@ unsafe fn run_face(link: Link, run: &str, sz: c_int, bold: c_int) -> *mut TtfFon
 }
 
 /// Per link and pixel size: `TTF_OpenFont` already failed there (see [`link_font`]).
-static mut LINK_OPEN_FAILED: [[bool; FONT_SLOTS]; 3] = [[false; FONT_SLOTS]; 3];
+static mut LINK_OPEN_FAILED: [[bool; FONT_SLOTS]; 4] = [[false; FONT_SLOTS]; 4];
 /// Per link: its open failure has been logged.
-static mut LINK_OPEN_FAIL_LOGGED: [bool; 3] = [false; 3];
+static mut LINK_OPEN_FAIL_LOGGED: [bool; 4] = [false; 4];
 
 /// **Which face draws a run whose own face will not open.** The next link down the chain that
 /// covers EVERY character of the run and whose face opens; `None` when there is none, and the run
@@ -964,7 +967,8 @@ fn substitute_link(
 /// A string's split into single-face runs. Fixed capacity so the common path allocates nothing;
 /// a string that alternates script more than this absorbs its tail into the last run, which
 /// degrades to the pre-chain behaviour (tofu for the overflow) instead of failing.
-const MAX_RUNS: usize = 24;
+/// Arabic changes face at every space, so a long line of it needs far more runs than mixed CJK.
+const MAX_RUNS: usize = 128;
 struct Runs {
     n: usize,
     at: [(Link, usize, usize); MAX_RUNS], // (face, byte start, byte end)
@@ -1274,8 +1278,8 @@ unsafe fn text_tex_miss(
     // which is a worse picture but never a missing one.
     let composed = std::str::from_utf8(s_bytes)
         .ok()
-        .and_then(|st| Some((st, split_runs(st)?)))
-        .and_then(|(st, runs)| render_runs(st, &runs, sz, bold));
+        .map(crate::rtl::visual)
+        .and_then(|st| split_runs(&st).and_then(|runs| render_runs(&st, &runs, sz, bold)));
     if let Some((px, w, h)) = composed {
         let (ink_t, ink_b) = buf_ink_v(&px, w, h);
         let tex = crate::gfx::upload_rgba(0, w, h, px.as_ptr());
@@ -1478,7 +1482,8 @@ fn measure_native_bounds(s: &CStr, sz: c_int, bold: c_int) -> ((f32, f32), bool)
         let bytes = s.to_bytes();
         if let Some((st, runs)) = std::str::from_utf8(bytes)
             .ok()
-            .and_then(|st| Some((st, split_runs(st)?)))
+            .map(crate::rtl::visual)
+            .and_then(|st| split_runs(&st).map(|runs| (st, runs)))
         {
             let mut total = 0.0f32;
             let base=font_at(sz,bold);
@@ -2164,11 +2169,12 @@ mod tests {
     /// The real shipped cmaps, parsed once for the whole test binary (see `fontcov::shipped`).
     /// `Link::Sys` is `None` on purpose: the television's DroidSansFallback does not exist on a
     /// build host, so this is also the "the chain is SHORT" configuration under test.
-    fn chain() -> [Option<&'static fontcov::Coverage>; 3] {
+    fn chain() -> [Option<&'static fontcov::Coverage>; 4] {
         [
             fontcov::shipped("appfont.ttf").as_ref().ok(),
             fontcov::shipped("appfont-cjk.ttf").as_ref().ok(),
             None,
+            fontcov::shipped("fonts/subs/NotoSansArabic-Bold.ttf").as_ref().ok(),
         ]
     }
 
@@ -2177,6 +2183,15 @@ mod tests {
         split_runs_with(s, |link, cp| {
             cov[link as usize].is_some_and(|c| c.contains(cp))
         })
+    }
+
+    /// An Arabic overview changes face at every space: it must keep every word in the Arabic face.
+    #[test]
+    fn a_long_arabic_line_stays_in_the_arabic_face() {
+        let line = crate::rtl::visual(&"كتاب ".repeat(40)).into_owned();
+        let runs = runs_of(&line);
+        assert_eq!(runs.iter().filter(|r| r.0 == Link::Arabic).count(), 40);
+        assert!(runs.iter().all(|r| r.0 != Link::Base || r.1 == " "));
     }
 
     /// Every run, as (face, the text it draws).
@@ -2204,6 +2219,7 @@ mod tests {
             Link::Sys => cjk(cp) && cp != rare as u32,
             Link::Cjk => cjk(cp),
             Link::Base => cov[Link::Base as usize].is_some_and(|c| c.contains(cp)),
+            Link::Arabic => false,
         };
         let run = "加夫列尔·加西亚·马尔克斯";
         assert_eq!(runs_of(run).len(), 5, "the transliterated name alternates CJK and the Latin middle dot");

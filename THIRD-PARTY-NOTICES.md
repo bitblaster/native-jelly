@@ -281,8 +281,9 @@ stated; election does not alter your rights under the other arms.
 | serde_json | 1.0.154 | MIT OR Apache-2.0 | Erick Tryzelaar, David Tolnay |
 | smallvec | 1.16.5 | MIT OR Apache-2.0 | Copyright (c) 2018 The Servo Project Developers |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | Copyright (c) 2017 Robert Grosse |
-| zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
-| zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| unicode-bidi | 0.3.18 | MIT OR Apache-2.0 | 2015 The Rust Project Developers |
+| zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
 
 **MIT only — no alternative arm** (`licenses/MIT.txt`):
 

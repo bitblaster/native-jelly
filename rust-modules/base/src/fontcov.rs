@@ -387,11 +387,13 @@ pub fn shipped(name: &str) -> &'static Result<Coverage, String> {
     static REG: OnceLock<Result<Coverage, String>> = OnceLock::new();
     static BOLD: OnceLock<Result<Coverage, String>> = OnceLock::new();
     static CJK: OnceLock<Result<Coverage, String>> = OnceLock::new();
+    static ARABIC: OnceLock<Result<Coverage, String>> = OnceLock::new();
     let slot = match name {
         "appfont.ttf" => &REG,
         "appfont-bold.ttf" => &BOLD,
         "appfont-cjk.ttf" => &CJK,
-        other => panic!("no shipped-font slot for {other:?} — add one beside the other three"),
+        "fonts/subs/NotoSansArabic-Bold.ttf" => &ARABIC,
+        other => panic!("no shipped-font slot for {other:?} — add one beside the others"),
     };
     slot.get_or_init(|| {
         // The fonts are repository payload, not crate data — `pkg/` sits beside `rust-modules/`.
@@ -738,26 +740,12 @@ mod tests {
         }
     }
 
-    /// **RTL is out of scope, and this is where that is written down as a test rather than a
-    /// comment.** Neither shipped face carries Hebrew or Arabic — and neither does the television's
-    /// own `/usr/share/fonts/DroidSansFallback.ttf` (measured on webOS 4.10.0, 2026-08-23: 11172
-    /// Hangul, 20902 Han, zero Hebrew, zero Arabic), so no link of the chain can draw them.
-    ///
-    /// Coverage would not be enough even if it existed. "The font contains the codepoint" is not
-    /// "the renderer supports the script": Arabic needs joining and contextual shaping, Hebrew
-    /// needs bidi reordering, and `text.rs` has neither — it hands byte runs to
-    /// `TTF_RenderUTF8_Blended`, which in SDL2_ttf 2.0.x is a left-to-right advance loop with no
-    /// shaper behind it. Adding a face here would turn tofu into *fluent-looking wrong text*,
-    /// which is worse.
-    ///
-    /// So this test asserts the ABSENCE, deliberately: it fails the moment someone adds an RTL
-    /// face, and the failure message is the reason not to. **Checklist #6 / #48 must not be marked
-    /// Pass for RTL content on the strength of this unit.**
-    /// This is about the UI chain (`appfont.ttf`, `appfont-cjk.ttf`) only. The subtitle faces
-    /// (`pkg/fonts/subs/`, Arabic, Hebrew, Thaana) do carry RTL scripts, safely: libass runs
-    /// HarfBuzz and a bidi pass over them, which `text.rs` does not.
+    /// **Neither of these two faces carries Hebrew or Arabic.** Coverage is not support: Arabic
+    /// needs joining and Hebrew needs bidi, and SDL_ttf does neither. Arabic is drawn by a
+    /// separate link of `nj_gfx::text` behind its `rtl` pass; Hebrew is not drawn at all. So this
+    /// fails the moment one of these faces gains either script and would draw it unshaped.
     #[test]
-    fn rtl_is_out_of_scope_and_stays_that_way() {
+    fn the_latin_and_cjk_faces_carry_no_rtl() {
         for name in ["appfont.ttf", "appfont-cjk.ttf"] {
             let c = cov(name);
             for (script, lo, hi) in [("Hebrew", 0x05D0u32, 0x05EAu32), ("Arabic", 0x0620, 0x064A)] {
