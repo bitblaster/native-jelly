@@ -113,6 +113,7 @@ pub(crate) enum PickerKind {
     DtsPassthrough,
     TruehdPassthrough,
     HbrSupport,
+    SubtitleFont,
 }
 
 impl SettingsPage {
@@ -131,7 +132,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub(crate) fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport | PickerKind::SubtitleFont => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::DefaultAudioTrack => SettingsPage::AudioSubtitles,
         }
     }

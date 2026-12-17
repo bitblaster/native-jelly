@@ -688,6 +688,18 @@
     "value": "Subtitle position",
     "description": "Settings, consent or sign-in UI: how high above the bottom edge the client-rendered subtitle caption sits."
   },
+  "settings.playback.subtitle_font": {
+    "value": "Subtitle font",
+    "description": "Settings, consent or sign-in UI: which font text subtitles are drawn in."
+  },
+  "settings.playback.subtitle_font.copy": {
+    "value": "The font for text subtitles, from your server's fallback fonts. Picture and styled subtitles keep their own.",
+    "description": "Explanation under the title of the Subtitle font picker. The fonts are files the server administrator offers as Jellyfin fallback fonts; PGS/VobSub picture subtitles and ASS/SSA styled subtitles are not affected."
+  },
+  "settings.playback.subtitle_font.default": {
+    "value": "Default (Inter)",
+    "description": "Subtitle font picker option: the font built into the app. Inter is a font name."
+  },
   "settings.playback.subtitle_position.lowest": {
     "value": "Lowest",
     "description": "Subtitle position picker option: the caption sits at the very bottom, in the black bar under a widescreen film."

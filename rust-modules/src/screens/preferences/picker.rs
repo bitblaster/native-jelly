@@ -57,6 +57,8 @@ pub(crate) struct PickerPage {
     alert: DecisionPrompt,
     /// The pick the open alert is asking about; committed only on its affirmative answer.
     awaiting: Option<Value>,
+    /// The font-list generation the rows were last built from.
+    fonts_seen: u32,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when it is
@@ -66,7 +68,7 @@ fn option_form(options: Vec<(String, Value)>, current: &Value, busy: bool, retry
     for (i, (label, value)) in options.into_iter().enumerate() {
         let mut row = Row::new(&label).checked(value == *current).dim(busy);
         // A language's name is the server's text, not the app's.
-        if matches!(&value, Value::Language(code) if !code.is_empty()) { row = row.server_label(); }
+        if matches!(&value, Value::Language(v) | Value::SubtitleFont(v) if !v.is_empty()) { row = row.server_label(); }
         choices = choices.item_keyed(OptionId::Choice(value.clone()), RowKey(i as u32), RowKind::Choice, PickAction::Pick(value), row);
     }
     let retry = FormSection::new("").visible(retry).item_keyed(OptionId::Retry, RowKey(RETRY_KEY), RowKind::Button, PickAction::Retry,
@@ -81,7 +83,7 @@ impl PickerPage {
                 quality: crate::route::quality(), direct_play: crate::route::direct_play_mode(),
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true),
-            alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None };
+            alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None, fonts_seen: 0 };
         s.rebuild(true);
         s
     }
@@ -95,6 +97,7 @@ impl PickerPage {
         match value {
             Value::SubtitleSize(v) => crate::catalog::session::peek().subtitle_size() == *v,
             Value::SubtitlePosition(v) => crate::catalog::session::peek().subtitle_position() == *v,
+            Value::SubtitleFont(v) => crate::catalog::session::peek().subtitle_font() == v,
             _ => true,
         }
     }
@@ -131,6 +134,7 @@ impl PickerPage {
         self.copy = copy_text(Subject::Picker(self.state.field), &self.state.io.status, self.state.direct_play).into_owned();
         self.state.confirming = self.alert.is_open(); self.state.affirmative = self.alert.choice();
         self.state.alert_scroll = self.alert.scroll_target_bits();
+        self.fonts_seen = crate::player::sub_font::list_generation();
         let current = self.current();
         let options = field_options(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs());
         self.state.checked = options.iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32);
@@ -186,7 +190,7 @@ impl PickerPage {
     }
     fn commit(&mut self, value: Value, fx: &mut Effects<'_, InnerHost>) {
         match value {
-            Value::Quality(_) | Value::DirectPlay(_) | Value::NextEpisode(_) | Value::SkipInterval(_) | Value::InstantDpadSeeking(_) | Value::EpisodeNavigation(_) | Value::DtsPassthrough(_) | Value::TruehdPassthrough(_) | Value::HbrSupport(_) | Value::SubtitleSize(_) | Value::SubtitlePosition(_) => self.txn.save_local(&mut self.state.io, value, fx),
+            Value::Quality(_) | Value::DirectPlay(_) | Value::NextEpisode(_) | Value::SkipInterval(_) | Value::InstantDpadSeeking(_) | Value::EpisodeNavigation(_) | Value::DtsPassthrough(_) | Value::TruehdPassthrough(_) | Value::HbrSupport(_) | Value::SubtitleSize(_) | Value::SubtitlePosition(_) | Value::SubtitleFont(_) => self.txn.save_local(&mut self.state.io, value, fx),
             value => {
                 let mut update = PreferenceUpdate::default();
                 match (self.state.field, value) {
@@ -242,6 +246,11 @@ impl Machine<InnerHost> for PickerPage {
                     self.txn.snapshot = None; self.txn.pending = None; self.state.io.busy = false;
                     self.pop(fx);
                     return Handled::Yes;
+                }
+                // The server's font names arrive after the page is up.
+                if self.state.field == PickerKind::SubtitleFont && self.fonts_seen != crate::player::sub_font::list_generation() {
+                    self.rebuild(false);
+                    fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
                 }
                 let had_rows = self.form.table.n_rows() > 0;
                 let landed = self.txn.poll(&mut self.state.io, fx);

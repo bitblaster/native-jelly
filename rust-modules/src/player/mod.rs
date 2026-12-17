@@ -44,6 +44,7 @@ pub(crate) mod report;
 mod shared;
 pub(crate) mod sidecar;
 pub(crate) mod sub_charset;
+pub(crate) mod sub_font;
 pub(crate) mod text_ass;
 pub(crate) mod text_style;
 #[cfg(feature = "hostsim")]

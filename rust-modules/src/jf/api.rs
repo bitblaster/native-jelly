@@ -261,6 +261,11 @@ impl<'a> Jf<'a> {
         self.c.jf_preview_get(path, &[&self.auth_header()], max)
     }
 
+    /// [`Self::preview_bytes`] for a whole file, which may take longer than a preview may.
+    pub(super) fn file(&self, path: &str, max: usize, timeout_s: i32) -> crate::catalog::ArtFetch {
+        self.c.jf_file_get(path, &[&self.auth_header()], max, timeout_s)
+    }
+
     pub(crate) fn get<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
         let r = self.send(path, Method::Get, None)?;
         if !r.ok() {

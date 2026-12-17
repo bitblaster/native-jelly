@@ -614,6 +614,9 @@ pub struct Session {
     /// the default for the same reason as [`Session::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     pub(crate) subtitle_position: SubtitlePosition,
+    /// The server fallback font text subtitles are drawn in, by file name; empty is Inter.
+    #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
+    pub(crate) subtitle_font: String,
     /// **What the player does when an episode with a successor reaches its credits** — see
     /// [`NextEpisodeMode`]. Install-wide like [`Session::playback_quality`]. Absence is
     /// Countdown, which is what every build before the field did. Skipped at the default so a
@@ -758,6 +761,8 @@ struct CanonicalSessionPreferences {
     subtitle_size: SubtitleSize,
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     subtitle_position: SubtitlePosition,
+    #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
+    subtitle_font: String,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
@@ -809,6 +814,7 @@ impl Default for CanonicalSessionPreferences {
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
+            subtitle_font: String::new(),
             next_episode_mode: NextEpisodeMode::Countdown,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
@@ -876,6 +882,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
+        subtitle_font: session.subtitle_font.clone(),
         next_episode_mode: session.next_episode_mode,
         skip_interval: session.skip_interval,
         root_back: session.root_back.clone(),
@@ -955,6 +962,7 @@ pub(crate) fn join_canonical(
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
+        subtitle_font: preferences.subtitle_font,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
@@ -993,6 +1001,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
+        subtitle_font: preferences.subtitle_font,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
@@ -2415,6 +2424,16 @@ where
     Ok(serde_json::from_value::<SubtitlePosition>(v).unwrap_or_default())
 }
 
+fn de_soft_subtitle_font<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(String::new());
+    };
+    Ok(serde_json::from_value::<String>(v).unwrap_or_default())
+}
+
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
     *position == SubtitlePosition::default()
@@ -2720,6 +2739,16 @@ impl Session {
     pub(crate) fn with_subtitle_position(&self, position: SubtitlePosition) -> Self {
         let mut next = self.clone();
         next.subtitle_position = position;
+        next
+    }
+
+    pub(crate) fn subtitle_font(&self) -> &str {
+        &self.subtitle_font
+    }
+
+    pub(crate) fn with_subtitle_font(&self, font: &str) -> Self {
+        let mut next = self.clone();
+        next.subtitle_font = font.to_string();
         next
     }
 

@@ -538,6 +538,7 @@ pub(crate) fn commit_track(
         // live first, persisted after, nothing republished on completion (`route::select_subtitle_size`)
         TrackCommit::SubtitleSize(size) => crate::route::select_subtitle_size(size, None),
         TrackCommit::SubtitlePosition(position) => crate::route::select_subtitle_position(position, None),
+        TrackCommit::SubtitleFont(file) => crate::player::sub_font::select(file, None),
         TrackCommit::SubtitleOffset(offset) => {
             crate::player::set_subtitle_offset(offset);
             crate::route::persist_subtitle_offset(ps, offset);

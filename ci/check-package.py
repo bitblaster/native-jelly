@@ -1475,6 +1475,7 @@ NEEDED_LICENCES = {
     "libass-ISC.txt": "the bundled native ASS renderer",
     "FreeType.txt": "FreeType's elected FTL and its contributed modules",
     "HarfBuzz-Old-MIT.txt": "the bundled text shaper",
+    "Brotli.txt": "the WOFF2 decoder inside the ASS renderer's FreeType",
 }
 for name, why in NEEDED_LICENCES.items():
     p = ROOT / "licenses" / name

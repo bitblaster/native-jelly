@@ -52,12 +52,15 @@ pub(crate) fn line_spacing(scale: f32) -> f64 {
 pub(crate) struct TextStyle {
     pub size: SubtitleSize,
     pub position: SubtitlePosition,
+    /// [`super::sub_font::current_id`]: 0 is the bundled Inter.
+    pub font: u32,
 }
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
             size: SubtitleSize::Medium,
             position: SubtitlePosition::Low,
+            font: 0,
         }
     }
 }
@@ -66,6 +69,7 @@ impl TextStyle {
         Self {
             size: crate::route::subtitle_size(),
             position: crate::route::subtitle_position(),
+            font: super::sub_font::current_id(),
         }
     }
     pub(crate) fn scale(&self) -> f32 {

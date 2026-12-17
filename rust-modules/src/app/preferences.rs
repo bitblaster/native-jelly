@@ -102,6 +102,9 @@ pub(super) fn execute(command: PreferenceCmd) {
         // anything is persisted and the persistence rides the storage worker on its own
         // (`route::select_subtitle_size`), so there is no outer worker submission to republish.
         PreferenceCmd::SubtitleSize { size, reply } => crate::route::select_subtitle_size(size, Some(reply)),
+        PreferenceCmd::SubtitleFont { font, reply } => {
+            crate::player::sub_font::select(font, Some(reply))
+        }
         PreferenceCmd::SubtitlePosition { position, reply } => {
             crate::route::select_subtitle_position(position, Some(reply))
         }

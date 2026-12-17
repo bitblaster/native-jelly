@@ -21,6 +21,7 @@ mod api;
 pub mod auth;
 pub mod blurhash;
 pub mod convert;
+mod fonts;
 pub mod ids;
 pub mod images;
 pub(crate) mod livetv;

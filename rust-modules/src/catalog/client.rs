@@ -848,8 +848,13 @@ impl Client {
 
     /// Optional Jellyfin images/metadata: a bounded read under the ordinary credential policy.
     pub(crate) fn jf_preview_get(&self, path: &str, headers: &[&str], max: usize) -> ArtFetch {
+        self.jf_file_get(path, headers, max, 3)
+    }
+
+    /// A bounded binary GET with the caller's `Authorization` header.
+    pub(crate) fn jf_file_get(&self, path: &str, headers: &[&str], max: usize, timeout_s: i32) -> ArtFetch {
         if !self.may_send() { return ArtFetch::NoResponse; }
-        match http::request_probe(&self.origin, &self.origin.api(path), Method::Get, headers, max, 3, self.resolve_pin.as_ref()) {
+        match http::request_probe(&self.origin, &self.origin.api(path), Method::Get, headers, max, timeout_s, self.resolve_pin.as_ref()) {
             Ok(r) if r.ok() => ArtFetch::Bytes(r.body),
             Ok(r) => ArtFetch::Status(r.status),
             Err(_) => ArtFetch::NoResponse,

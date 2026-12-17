@@ -76,6 +76,7 @@ uses `libass-plx-host.so.0`.
 | Component | Version | Licence |
 |---|---|---|
 | libass | 0.17.5 | ISC (`licenses/libass-ISC.txt`) |
+| Brotli | 1.2.1 | MIT (`licenses/Brotli.txt`); FreeType reads WOFF2 fonts with its decoder |
 | FreeType | 2.15.0 | Elected FreeType License; contributed MIT and Zlib code (`licenses/FreeType.txt`, `licenses/Zlib.txt`) |
 | FriBidi | 1.0.18 | LGPL-2.1-or-later (`licenses/LGPL-2.1.txt`) |
 | HarfBuzz | 15.0.0 | Old MIT (`licenses/HarfBuzz-Old-MIT.txt`) |
@@ -90,10 +91,10 @@ notices are retained in their licence files above.
 
 The exact upstream archives, checksums and licences are recorded in
 `ci/libass-dependencies.json`. Each versioned PlxNative source release contains all
-four archives, the facade (`src/ass.c`, `include/ass.h`), and its complete build
+five archives, the facade (`src/ass.c`, `include/ass.h`), and its complete build
 recipe (`ci/build-libass.sh`, `ci/build-libass.py`). Upstream sources are unmodified.
 The library is built without system font providers or external font-library
-dependencies. FreeType's optional external compression/image libraries are disabled;
+dependencies. Of FreeType's optional compression/image libraries only the pinned Brotli is enabled;
 HarfBuzz uses FreeType and its built-in Unicode data, without ICU or platform shapers.
 
 You may modify and rebuild the complete library, including FriBidi, using the
@@ -517,6 +518,7 @@ runtime notices listed below:
 | `licenses/libm.txt` | Registry libm and its upstream musl/CORE-MATH attributions (§2.4) |
 | `licenses/qrcodegen.txt` | Project Nayuki QR code generator, complete upstream MIT notice (§2.4) |
 | `licenses/Zlib.txt` | nanosvg (§2.1), FreeType's built-in gzip reader (§1.2) |
+| `licenses/Brotli.txt` | Brotli and its copyright holders (§1.2) |
 | `licenses/libass-ISC.txt` | libass (§1.2), including its copyright notice |
 | `licenses/FreeType.txt` | FreeType's elected FTL and contributed module notices (§1.2) |
 | `licenses/HarfBuzz-Old-MIT.txt` | HarfBuzz and its copyright holders (§1.2) |
