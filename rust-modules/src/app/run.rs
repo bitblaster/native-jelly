@@ -1550,13 +1550,29 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 }
             }
         }
+        // Post-playback refreshes. Both read the server's user data for what was just played, so
+        // both wait until the stop's own report has been attempted (`timeline_stops_settled`):
+        // asked earlier, the answer predates the position that report carries.
+        let stops_settled = crate::route::timeline_stops_settled();
+        // The detail page the player returned to (armed by `restore_played_entry`): refetch its
+        // item, whose resume point is otherwise the one it was opened with. `refresh_content`
+        // starts the fetch if the page is still on top, defers it to its next Enter if another
+        // page covers it, and does nothing if it has been left.
+        if stops_settled && !matches!(app.route(), AppArg::Player) {
+            if let Some(target) = app.refresh_detail_after_playback.take() {
+                log(&format!("detail: refetch after playback rk={}", target.rk));
+                refresh_content(&mut app.pages, &mut app.bridge, target);
+            }
+        }
         // post-playback home refresh (armed by every exit_player): refetch the hubs so
-        // Continue Watching shows the new resume point / next episode; the small delay lets
-        // the final timeline PUT land server-side first. The request is worker-only; the
-        // landing logs the resulting item count when it actually commits.
+        // Continue Watching shows the new resume point / next episode. The 800 ms arm is a
+        // debounce, not the ordering: `stops_settled` is what keeps the fetch behind the final
+        // `/Sessions/Playing/Stopped` POST, which a delay cannot prove has gone out. The request
+        // is worker-only; the landing logs the resulting item count when it actually commits.
         if app.refresh_hubs_at != 0
             && fr.now.wrapping_sub(app.refresh_hubs_at) < 0x8000_0000
             && !matches!(app.route(), AppArg::Player)
+            && stops_settled
         {
             app.refresh_hubs_at = 0;
             super::bridge::execute_endpoint_outcomes(
@@ -3315,6 +3331,7 @@ mod lifecycle_regression_tests {
             deep_link: None,
             prev: Default::default(),
             refresh_hubs_at: Default::default(),
+            refresh_detail_after_playback: None,
             library_poll: Default::default(),
             plaintext_upgrade: Default::default(),
             ev: [0; 128],
@@ -4416,6 +4433,50 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// A GET of the fixture film's own item — the request a detail page's fetch makes — as opposed
+    /// to its `PlaybackInfo`, artwork or any other sub-resource.
+    fn is_first_item_get(request: &str) -> bool {
+        let path = request.split_whitespace().nth(1).unwrap_or("");
+        request.starts_with("GET ")
+            && path.starts_with(&format!("/Items/{LIFECYCLE_FIRST}"))
+            && !path.starts_with(&format!("/Items/{LIFECYCLE_FIRST}/"))
+    }
+
+    /// Field report (LG C8, webOS 4.4, 2026-12-22): a film started from its detail page, stopped
+    /// at 38 min with BACK, then Play on that same page started it from the beginning. The stop had
+    /// reached the server (`timeline stopped t=2326s ok=1`, and Continue Watching gained the film on
+    /// the refresh that followed); the page still held the resume point it was opened with, before
+    /// any of the film had been watched, and never asked again. The page a player returns to must
+    /// fetch its item again — and only once the stop's own report has been handed to the server,
+    /// or the answer would predate the position it is fetched for.
+    #[test]
+    fn back_from_the_player_refetches_the_detail_page_it_returns_to() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED back_from_the_player_refetches_the_detail_page_it_returns_to: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, "1", None, None);
+        settle(&mut rig.app, &mut t);
+        let origin = play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+        let before = rig.requests.lock().unwrap().len();
+        let back = back_key(t + 16);
+        step(&mut rig.app, &mut t, vec![back]);
+        poll_until("the detail page never fetched its item again after the player left", || {
+            step(&mut rig.app, &mut t, vec![]);
+            rig.requests.lock().unwrap()[before..].iter().any(|r| is_first_item_get(r))
+        });
+        assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+        let after = rig.requests.lock().unwrap()[before..].to_vec();
+        let refetch = after.iter().position(|r| is_first_item_get(r)).unwrap();
+        if let Some(stopped) = after.iter().position(|r| r.contains("/Sessions/Playing/Stopped")) {
+            assert!(stopped < refetch, "the page was fetched before the stop was reported: {after:?}");
+        }
     }
 
     /// The same session drained to its end with nothing queued after it: `finish_playback` leaves

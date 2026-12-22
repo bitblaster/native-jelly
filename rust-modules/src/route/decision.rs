@@ -5313,6 +5313,12 @@ impl TimelineStopFence {
         }
     }
 
+    /// Every stop announced so far has finished its ordered `stopped` attempt. Non-blocking.
+    fn settled(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.completed >= state.announced
+    }
+
     fn complete(&self, generation: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if generation > state.completed {
@@ -5323,6 +5329,14 @@ impl TimelineStopFence {
 }
 
 static TIMELINE_STOP_FENCE: TimelineStopFence = TimelineStopFence::new();
+
+/// Has every playback stop announced so far finished its ordered `stopped` report attempt? A read
+/// of the server's user data for a just-played item (its resume point, Continue Watching) asked
+/// before this is true can predate the position that report carries. Never blocks: the frame loop
+/// asks it every frame until it is true.
+pub(crate) fn timeline_stops_settled() -> bool {
+    TIMELINE_STOP_FENCE.settled()
+}
 
 struct TimelineStopCompletion {
     generation: u64,
