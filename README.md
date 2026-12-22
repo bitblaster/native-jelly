@@ -64,7 +64,9 @@ to check the download: [docs/install-and-verify.md](docs/install-and-verify.md).
 ## Will it work on my TV?
 
 Native Jelly starts on **webOS 4.0 and newer**. Video playback is verified on an LG C1 (2021,
-webOS 6) and reported by users on other 2021 sets; on other models it is only known to start. If you
+webOS 6) and reported by users on other 2021 sets and on a 2018 LG 49UK6470PLC (webOS 4.4, browsing
+and playback smooth, [#120](https://github.com/sostk/native-jelly/issues/120)); on other models it
+is only known to start. If you
 try it on another TV, please [tell us what happened](https://github.com/sostk/native-jelly/issues),
 whether it worked or not. Current limits are listed in each
 [release note](https://github.com/sostk/native-jelly/releases/latest).
