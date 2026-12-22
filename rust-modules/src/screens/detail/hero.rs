@@ -45,9 +45,10 @@ pub(crate) const ELEM_TRACKS: u32 = 7;
 pub(crate) const ELEM_PLAYLIST: u32 = 8;
 pub(crate) const ELEM_FAVOURITE: u32 = 9;
 pub(crate) const ELEM_SHUFFLE: u32 = 10;
+pub(crate) const ELEM_SHOW: u32 = 11;
 /// Every control the row can hold at once: Play, Restart, Shuffle, Playlist, Trailer, Version,
-/// Tracks, Alt, the watched toggle and Favourite.
-pub(crate) const MAX_CONTROLS: usize = 10;
+/// Tracks, Alt, the watched toggle, Favourite and Go to Show.
+pub(crate) const MAX_CONTROLS: usize = 11;
 /// The discs that unfurl to a verb, in [`disc_verb`]'s slot order: Restart, Trailer, the watched
 /// toggle, Shuffle.
 pub(crate) const DISC_SLOTS: usize = 4;
@@ -88,6 +89,7 @@ const HERO_ICON_GAP: f32 = 12.0;
 
 pub(crate) fn alt_label() -> &'static CStr { nj_platform::i18n::msg::browse_detail_also_available_c() }
 pub(crate) fn version_label() -> &'static CStr { nj_platform::i18n::msg::browse_detail_version_c() }
+pub(crate) fn show_label() -> &'static CStr { nj_platform::i18n::msg::browse_menu_go_show_c() }
 pub(crate) fn tracks_label() -> &'static CStr { nj_platform::i18n::msg::browse_detail_tracks_c() }
 
 fn mark_watched_label() -> &'static CStr { nj_platform::i18n::msg::browse_detail_mark_watched_c() }
@@ -126,6 +128,9 @@ pub(crate) enum HeroCtl {
     /// the ☆ disc that marks the item a Jellyfin favourite, or ★ that unmarks it — present once the
     /// item's mark has been read ([`HeroSet::favourite`]). A plain disc: it unfurls no verb.
     Favourite,
+    /// the *Go to Show* pill, present only on an episode's own page: the way up to the series and
+    /// its other seasons and episodes (#106)
+    GoToShow,
 }
 
 impl HeroCtl {
@@ -143,6 +148,7 @@ impl HeroCtl {
             HeroCtl::MarkWatched => ELEM_MARK_WATCHED,
             HeroCtl::MarkUnwatched => ELEM_MARK_UNWATCHED,
             HeroCtl::Favourite => ELEM_FAVOURITE,
+            HeroCtl::GoToShow => ELEM_SHOW,
         }
     }
     /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the identities
@@ -161,6 +167,7 @@ impl HeroCtl {
             ELEM_MARK_WATCHED => Some(HeroCtl::MarkWatched),
             ELEM_MARK_UNWATCHED => Some(HeroCtl::MarkUnwatched),
             ELEM_FAVOURITE => Some(HeroCtl::Favourite),
+            ELEM_SHOW => Some(HeroCtl::GoToShow),
             _ => None,
         }
     }
@@ -180,6 +187,8 @@ pub(crate) struct HeroSet {
     /// the *Audio & Subtitles* pill
     pub(crate) tracks: bool,
     pub(crate) playlist: bool,
+    /// the *Go to Show* pill: an episode whose show is known
+    pub(crate) show: bool,
     pub(crate) alt: bool,
     pub(crate) mark: PosterMark,
     /// the Favourite disc, after the watched toggle: a Jellyfin item whose mark has been read
@@ -200,6 +209,10 @@ pub(crate) fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CONTROLS], usize) {
     }
     if set.playlist {
         v[n] = HeroCtl::AddToPlaylist;
+        n += 1;
+    }
+    if set.show {
+        v[n] = HeroCtl::GoToShow;
         n += 1;
     }
     if set.trailer {
@@ -329,6 +342,12 @@ pub(crate) fn offers_shuffle(d: &Detail) -> bool {
     d.is_show
 }
 
+/// Does the page offer *Go to Show*? An episode's own page, once its show is known: the page shows
+/// one episode, so without it there was no way up to the series and its other episodes (#106).
+pub(crate) fn offers_show(d: &Detail) -> bool {
+    d.kind == "episode" && !d.show_rk.is_empty()
+}
+
 /// Is there a resume point for the restart disc to ignore?
 pub(crate) fn has_restart(resume_ns: i64) -> bool {
     resume_ns > 0
@@ -443,6 +462,7 @@ pub(crate) struct HeroWidths {
     pub(crate) version: f32,
     pub(crate) tracks: f32,
     pub(crate) playlist: f32,
+    pub(crate) show: f32,
     pub(crate) alt: f32,
     /// one width per disc slot ([`DISC_SLOTS`]), in [`disc_verb`]'s slot order, each already unfurled
     pub(crate) disc: [f32; DISC_SLOTS],
@@ -460,6 +480,7 @@ pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -
             HeroCtl::Version => cw.version,
             HeroCtl::Tracks => cw.tracks,
             HeroCtl::AddToPlaylist => cw.playlist,
+            HeroCtl::GoToShow => cw.show,
             HeroCtl::Alt => cw.alt,
             HeroCtl::Restart => cw.disc[0],
             HeroCtl::Trailer => cw.disc[1],
@@ -517,7 +538,7 @@ pub(super) fn disc_caps_at(
     unfurl: [f32; DISC_SLOTS],
     labels: [f32; DISC_SLOTS],
 ) -> [f32; DISC_SLOTS] {
-    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, disc: [CD; DISC_SLOTS] };
+    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, show: CD, disc: [CD; DISC_SLOTS] };
     disc_caps(set, closed, unfurl, labels)
 }
 
@@ -536,6 +557,7 @@ pub(crate) fn hero_widths(
         version: version_pill_w(measure),
         tracks: tracks_pill_w(measure),
         playlist: CD,
+        show: CD,
         alt: alt_pill_w(measure),
         disc: [CD; DISC_SLOTS],
     };
@@ -546,6 +568,14 @@ pub(crate) fn hero_widths(
         let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
         if last.x + last.w + full - CD <= FACTS_R {
             widths.playlist = full;
+        }
+    }
+    if set.show {
+        // Wide while the row has room, a disc once it has not — as the playlist pill does.
+        let full = pill_w(measure, show_label(), theme::size::BODY, true, false);
+        let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
+        if last.x + last.w + full - CD <= FACTS_R {
+            widths.show = full;
         }
     }
     let mut labels = [0.0; DISC_SLOTS];
@@ -941,7 +971,7 @@ mod tests {
             trailer,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt,
             mark,
             favourite,
@@ -1127,7 +1157,7 @@ mod tests {
             pill: 200.0,
             version: 0.0,
             tracks: 0.0,
-            playlist: CD,
+            playlist: CD, show: CD,
             alt: 260.0,
             disc: [CD; DISC_SLOTS],
         };
@@ -1359,7 +1389,7 @@ mod tests {
             trailer: false,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: false,
             mark: PosterMark::Watched,
             favourite: false,
@@ -1379,7 +1409,7 @@ mod tests {
             trailer: false,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: false,
             mark: PosterMark::None,
             favourite: false,
@@ -1406,7 +1436,7 @@ mod tests {
                         trailer,
                         version: false,
                         tracks,
-                        playlist: false,
+                        playlist: false, show: false,
                         alt,
                         mark: PosterMark::InProgress,
                         favourite: false,
@@ -1534,7 +1564,7 @@ mod tests {
             trailer: false,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: false,
             mark: PosterMark::None,
             favourite: false,
@@ -1545,7 +1575,7 @@ mod tests {
             trailer: false,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: true,
             mark: PosterMark::None,
             favourite: false,
@@ -1563,7 +1593,7 @@ mod tests {
             trailer: false,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: true,
             mark: PosterMark::None,
             favourite: true,
@@ -1572,7 +1602,7 @@ mod tests {
             pill: 210.0,
             version: 0.0,
             tracks: 0.0,
-            playlist: CD,
+            playlist: CD, show: CD,
             alt: 300.0,
             disc: [90.0, 120.0, 120.0, 120.0],
         };
@@ -1627,7 +1657,7 @@ mod tests {
                                                 pill: PW + 62.0,
                                                 version: 0.0,
                                                 tracks: 0.0,
-                                                playlist: CD,
+                                                playlist: CD, show: CD,
                                                 alt: 340.0,
                                                 disc,
                                             },
@@ -1656,7 +1686,7 @@ mod tests {
             trailer: true,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: true,
             mark: PosterMark::Watched,
             favourite: true,
@@ -1671,7 +1701,7 @@ mod tests {
                 pill: hero_pill_w(&measure, true),
                 version: 0.0,
                 tracks: 0.0,
-                playlist: CD,
+                playlist: CD, show: CD,
                 alt: alt_pill_w(&measure),
                 disc: caps,
             },
@@ -1687,7 +1717,7 @@ mod tests {
             trailer: true,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: false,
             mark: PosterMark::Watched,
             favourite: false,
@@ -1729,7 +1759,7 @@ mod tests {
             trailer: true,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: true,
             mark: PosterMark::Watched,
             favourite: false,
@@ -1773,7 +1803,7 @@ mod tests {
             trailer: true,
             version: false,
             tracks: false,
-            playlist: false,
+            playlist: false, show: false,
             alt: true,
             mark: PosterMark::InProgress,
             favourite: true,
@@ -1787,7 +1817,7 @@ mod tests {
                 pill: PW + 62.0,
                 version: 0.0,
                 tracks: 0.0,
-                playlist: CD,
+                playlist: CD, show: CD,
                 alt: 340.0,
                 disc: [CD; DISC_SLOTS],
             },
@@ -1807,7 +1837,7 @@ mod tests {
         for bits in 0..(1u32 << 7) {
             for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
                 let on = |b: u32| bits & (1 << b) != 0;
-                let base = HeroSet { restart: on(0), trailer: on(1), version: on(2), tracks: on(3), playlist: on(4),
+                let base = HeroSet { restart: on(0), trailer: on(1), version: on(2), tracks: on(3), playlist: on(4), show: false,
                     alt: on(5), shuffle: on(6), mark, favourite: false };
                 for named_show in [false, true] {
                     let end = |set: HeroSet, unfurl: [f32; DISC_SLOTS]| {
@@ -1842,9 +1872,42 @@ mod tests {
         assert_eq!(disc_verb(HeroCtl::Favourite, false), None, "no verb to unfurl");
         assert_eq!(watch_index(set), Some(2));
         assert_eq!(index_of(set_fav(true, false, PosterMark::Watched, false, false), HeroCtl::Favourite), None);
-        let full = HeroSet { restart: true, shuffle: true, trailer: true, version: true, tracks: true, playlist: true, alt: true,
+        let full = HeroSet { restart: true, shuffle: true, trailer: true, version: true, tracks: true, playlist: true, show: true, alt: true,
             mark: PosterMark::None, favourite: true };
         assert_eq!(hero_ctls(full).1, MAX_CONTROLS, "the fullest row fills the array");
+    }
+
+    /// Issue #106: an episode's page had no way up to its series. The pill is offered on an
+    /// episode that knows its show, follows Play, and never on anything else.
+    #[test]
+    fn an_episode_page_offers_go_to_show() {
+        let mut d = Detail::default();
+        d.kind = "episode".into();
+        assert!(!offers_show(&d), "an episode with no known show has nowhere to go");
+        d.show_rk = "show-1".into();
+        assert!(offers_show(&d));
+        for kind in ["movie", "show", "season"] {
+            d.kind = kind.into();
+            assert!(!offers_show(&d), "{kind}");
+        }
+        let set = HeroSet { show: true, ..HeroSet::default() };
+        let (controls, n) = hero_ctls(set);
+        assert_eq!(&controls[..n], &[HeroCtl::Play, HeroCtl::GoToShow, HeroCtl::MarkWatched], "after Play, before the watched toggle");
+        assert_eq!(HeroCtl::of_elem(ELEM_SHOW), Some(HeroCtl::GoToShow));
+        assert_eq!(HeroCtl::GoToShow.elem(), ELEM_SHOW);
+        assert_eq!(disc_verb(HeroCtl::GoToShow, false), None, "a pill, not a disc");
+    }
+
+    /// The pill is labelled while the row has room and compacts to a disc when it has not, so it
+    /// can never run into the People column.
+    #[test]
+    fn the_go_to_show_pill_compacts_under_pressure() {
+        let set = HeroSet { show: true, tracks: true, ..Default::default() };
+        let index = index_of(set, HeroCtl::GoToShow).unwrap();
+        let widths = hero_widths(&crate::ui::fixture::FixtureMeasure, set, false, [0.0; DISC_SLOTS], false);
+        assert!(hero_btn_rect_at(set, index, 0.0, widths).w > CD, "a normal row gets the labelled pill");
+        let widths = hero_widths(&HugeMeasure, set, false, [0.0; DISC_SLOTS], false);
+        assert_eq!(hero_btn_rect_at(set, index, 0.0, widths).w, CD, "a crowded row gets a disc");
     }
 
     #[test]

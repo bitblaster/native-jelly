@@ -2725,6 +2725,15 @@ impl DetailScreen {
                 .ground(ground)
                 .scale(scale)
                 .draw(&Env::inert(), p),
+                hero::HeroCtl::GoToShow if rect.w > hero::CD => {
+                    Button::new(hero::show_label().as_ptr(), theme::size::BODY, rect)
+                        .icon(crate::ui::icons::Icon::Show)
+                        .focused(focused)
+                        .palette(palette)
+                        .ground(ground)
+                        .scale(scale)
+                        .draw(&Env::inert(), p)
+                }
                 hero::HeroCtl::AddToPlaylist if rect.w > hero::CD => {
                     Button::new(nj_platform::i18n::msg::jellyfin_playlist_add_c().as_ptr(), theme::size::BODY, rect)
                         .icon(crate::ui::icons::Icon::Plus)
@@ -2751,6 +2760,7 @@ impl DetailScreen {
                 ctl => {
                     let icon = match ctl {
                         hero::HeroCtl::AddToPlaylist => crate::ui::icons::Icon::Plus,
+                        hero::HeroCtl::GoToShow => crate::ui::icons::Icon::Show,
                         hero::HeroCtl::Restart => crate::ui::icons::Icon::Restart,
                         hero::HeroCtl::Shuffle => crate::ui::icons::Icon::Shuffle,
                         hero::HeroCtl::Trailer => crate::ui::icons::Icon::Trailer,
@@ -3816,6 +3826,7 @@ impl DetailScreen {
             version,
             tracks,
             playlist,
+            show: self.detail(meta).is_some_and(|d| hero::offers_show(d)),
             alt: self.alt_available(meta),
             mark,
             favourite: self.favourite_room
@@ -3970,6 +3981,11 @@ impl DetailScreen {
                     if let Some(write) = self.favourite.toggle(self.sid, &self.rk) {
                         fx.push(Fx::App(write));
                     }
+                }
+            }
+            hero::HeroCtl::GoToShow => {
+                if let Some(d) = self.detail(meta).filter(|d| hero::offers_show(d)) {
+                    self.content(fx, ContentReq::Push(ContentArg::Detail { sid: d.sid, rk: d.show_rk.clone() }));
                 }
             }
             hero::HeroCtl::AddToPlaylist => {
