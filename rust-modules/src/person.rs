@@ -2184,8 +2184,7 @@ mod tests {
     #[test]
     fn an_open_person_rebuilds_exact_sources_when_the_profile_roster_changes() {
         let mut owner = Owner::default();
-        let _g = nj_base::testlock::serial();
-        crate::catalog::reset_servers_for_test();
+        let _g = mailbox_fixture();
         owner.reset();
         let a = crate::catalog::register_for_test("person-a", "127.0.0.1", 1, "a", "cid");
         let b = crate::catalog::register_for_test("person-b", "127.0.0.1", 2, "b", "cid");
@@ -2796,11 +2795,9 @@ mod tests {
     #[test]
     fn an_unknown_person_settles_the_profile_while_a_failure_backs_off() {
         let mut owner = Owner::default();
-        let _serial = nj_base::testlock::serial();
-        // This is a mailbox-driven fixture: slot 0 must be unregistered as the
-        // module contract says, regardless of the preceding test's server roster.
-        // Otherwise open can spawn a worker that races these manual landings.
-        crate::catalog::reset_servers_for_test();
+        // A mailbox-driven fixture: slot 0 unregistered as the module contract says (otherwise
+        // `open` can spawn a worker that races these manual landings), and a session of its own.
+        let _serial = mailbox_fixture();
         owner.open(S0, "6059", "0000000000000000000000ff", "Nobody", "");
         let gen = owner.gen();
         owner.hold_off();
@@ -2972,16 +2969,26 @@ mod tests {
     /// Empty the registry around a test that needs real slots in it, and hand it back empty — the
     /// discipline `plex::servers`' own tests document: a client left registered at a port that
     /// closed is one another module's pump will dial on a background thread.
-    struct FreshRegistry(#[allow(dead_code)] nj_base::testlock::Serial);
+    /// A registry with nothing in it, under the serial lock, on a session of its own with no
+    /// persistence job of an earlier test still in flight — [`MailboxFixture`]'s reason, which these
+    /// tests share because they too land mail by hand and `pump` supersedes the page when the
+    /// visible session moves. Without the drain a late write from the previous test bumped the
+    /// generation and the next hand landing was discarded as stale (`owner.pump()` false).
+    struct FreshRegistry {
+        _session: crate::catalog::session::TempSession,
+        _serial: nj_base::testlock::Serial,
+    }
     impl Drop for FreshRegistry {
         fn drop(&mut self) {
             crate::catalog::reset_servers_for_test();
         }
     }
     fn fresh_registry() -> FreshRegistry {
-        let g = nj_base::testlock::serial();
+        let serial = nj_base::testlock::serial();
+        nj_base::storage_worker::drain_for_test();
         crate::catalog::reset_servers_for_test();
-        FreshRegistry(g)
+        let session = crate::catalog::session::TempSession::new("person-registry");
+        FreshRegistry { _session: session, _serial: serial }
     }
 
     /// **The bug, in one test.** The page is opened from ONE server's credit row and must ask every

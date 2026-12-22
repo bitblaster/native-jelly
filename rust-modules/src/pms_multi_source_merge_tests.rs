@@ -603,6 +603,11 @@ fn a_source_that_never_answered_draws_nothing_at_all() {
 #[test]
 fn a_source_that_leaves_the_roster_stops_contributing() {
     let _g = nj_base::testlock::serial();
+    // The roster is recomputed from the process-wide registry, which this test needs EMPTY: a
+    // server an earlier test (or a worker it left running) registered would stay in it, and its
+    // shelf would survive the recompute.
+    nj_base::storage_worker::drain_for_test();
+    crate::catalog::reset_servers_for_test();
     let mut o = Owner::default();
     reset(&mut o.state, &o.adapter);
     seed(&mut o.state, vec![
