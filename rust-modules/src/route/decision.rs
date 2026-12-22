@@ -7394,7 +7394,10 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
     // Restore the external renderer AND the route's stream identity before publishing the
     // start contract, so timeline reports and later audio/quality transcodes keep this pick.
     if plan.sub_render_ordinal.is_none() && !is_transcoding(ps) {
-        if let Some(id) = crate::player::sidecar::restore_server_selection(cur_sid(ps), meta.view()) {
+        let restored = crate::player::sidecar::restore_server_selection(cur_sid(ps), meta.view()).or_else(|| {
+            plan.sub_sidecar_sid.and_then(|id| crate::player::sidecar::restore_preferred(cur_sid(ps), meta.view(), id))
+        });
+        if let Some(id) = restored {
             set_subtitle(ps, id);
         }
     }
