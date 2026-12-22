@@ -702,9 +702,30 @@ fn turning_an_unencrypted_connection_on_asks_the_shared_question_first() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// The switch saves both ways (off is the omitted default, which must not read back as the old
+/// on), and what it saves is what the bar and the player ask before drawing the clock.
+#[test]
+fn the_show_clock_switch_saves_on_and_off() {
+    let _g = nj_base::testlock::serial();
+    let _sess = multi_user_session("root-show-clock");
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    assert!(!crate::appkit::wall_clock::shown(), "off until asked for");
+    for want in [true, false] {
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+        root.activate(root_key(RootId::ShowClock), cx(None).views, &mut fx);
+        assert_eq!(root.state.show_clock, want, "shown at once");
+        nj_base::storage_worker::drain_for_test();
+        assert_eq!(crate::appkit::wall_clock::shown(), want, "and saved");
+        root.pending_clock = None;
+        root.rebuild(cx(None).views);
+    }
+}
+
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, show_clock: false,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

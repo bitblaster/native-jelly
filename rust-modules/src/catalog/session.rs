@@ -598,6 +598,9 @@ pub struct Session {
     pub(crate) trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cinema_mode: bool,
+    /// **The clock at the top right** (`appkit::wall_clock`). Install-wide, off unless asked for.
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) show_clock: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -766,6 +769,8 @@ struct CanonicalSessionPreferences {
     trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     cinema_mode: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    show_clock: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -827,6 +832,7 @@ impl Default for CanonicalSessionPreferences {
             last_hero_blur: None,
             trailer_autoplay: true,
             cinema_mode: false,
+            show_clock: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
@@ -898,6 +904,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         last_hero_blur: session.last_hero_blur,
         trailer_autoplay: session.trailer_autoplay,
         cinema_mode: session.cinema_mode,
+        show_clock: session.show_clock,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -981,6 +988,7 @@ pub(crate) fn join_canonical(
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        show_clock: preferences.show_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1023,6 +1031,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        show_clock: preferences.show_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -6485,6 +6494,21 @@ mod server_key_pin_tests {
 #[cfg(test)]
 mod playback_navigation_preferences_tests {
     use super::*;
+    #[test]
+    fn show_clock_is_opt_in_and_survives_the_split_and_join() {
+        for json in ["{}", r#"{"show_clock":"unknown"}"#, r#"{"show_clock":null}"#] {
+            let session: Session = serde_json::from_str(json).unwrap();
+            assert!(!session.show_clock);
+            assert!(!serde_json::to_string(&session).unwrap().contains("show_clock"));
+        }
+        let session = Session { show_clock: true, ..Default::default() };
+        let (public, protected) = split_canonical(&session).unwrap();
+        for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap()] {
+            assert!(restored.show_clock);
+        }
+    }
+
     #[test]
     fn cinema_mode_is_opt_in_and_round_trips() {
         for json in ["{}", r#"{"cinema_mode":"unknown"}"#, r#"{"cinema_mode":null}"#] {

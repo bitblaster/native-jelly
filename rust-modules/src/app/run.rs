@@ -101,6 +101,7 @@ impl Frame {
 pub(crate) unsafe fn run(app: &mut App) {
     let watchdog = nj_base::task::watchdog::LoopWatch::start();
     let mut clock_notice = super::clock_notice::ClockNotice::new();
+    let mut minute = crate::appkit::wall_clock::MinuteWatch::default();
     while app.running {
         watchdog.advance();
         let _frame_scope = nj_base::task::FrameScope::enter();
@@ -146,6 +147,10 @@ pub(crate) unsafe fn run(app: &mut App) {
         }
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
         clock_notice.poll();
+        // A settled page draws nothing until asked: the clock's minute is what asks.
+        if minute.turned(crate::appkit::wall_clock::shown(), nj_base::wallclock::unix_s()) {
+            nj_machine::idle::invalidate();
+        }
         ingest(app, fr);
         app.instr.mark(nj_base::diag::heartbeat::Phase::Ingest); // ingest
 

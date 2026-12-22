@@ -1309,6 +1309,7 @@ impl Rig<AppHost> for Bridge {
             chrome.chip_expand,
             glass.tab_face(),
         );
+        if crate::appkit::wall_clock::shown() { crate::appkit::wall_clock::draw_on_bar(p, &self.measure); }
     }
     /// See [`crate::ui::dispatch::Rig::scrim_chrome_read`] — the account menu's chip lift borrows
     /// the SAME captured profile, labels and unfurl [`Bridge::draw_chrome`] used. The dispatcher

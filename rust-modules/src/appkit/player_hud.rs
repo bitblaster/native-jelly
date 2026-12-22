@@ -58,29 +58,10 @@ fn ends_at_unix_s(now_s: i64, dur_ns: i64, pos_ns: i64) -> i64 {
     now_s + (dur_ns - pos_ns.max(0)) / 1_000_000_000
 }
 
-/// The label for [`ends_at_unix_s`]'s answer: "Ends at 21:45", on the 24-hour clock in the zone
-/// `offset_s` east of UTC ([`crate::ui::fmt::local_offset_s`]).
-fn ends_at_text(end_unix_s: i64, offset_s: i64) -> String {
-    nj_platform::i18n::msg::core_ends_at(&crate::ui::fmt::time_of_day(end_unix_s, offset_s))
-}
-
-/// The set's zone offset for the label, asked of the C library at most once a minute rather than
-/// on every frame the bar is up (it may stat the zone file).
-fn local_offset_now(now_s: i64) -> i64 {
-    use std::sync::atomic::AtomicI64;
-    static MINUTE: AtomicI64 = AtomicI64::new(i64::MIN);
-    static OFFSET: AtomicI64 = AtomicI64::new(0);
-    let minute = now_s.div_euclid(60);
-    if MINUTE.swap(minute, Relaxed) != minute {
-        OFFSET.store(crate::ui::fmt::local_offset_s(now_s), Relaxed);
-    }
-    OFFSET.load(Relaxed)
-}
-
-/// The zone the label is read in: the set's own, except under a pinned clock, which reads as UTC
-/// so a capture of the bar is the same picture on every machine.
-fn label_offset_s(unix_s: i64) -> i64 {
-    if nj_base::wallclock::is_pinned() { 0 } else { local_offset_now(unix_s) }
+/// The label for [`ends_at_unix_s`]'s answer: "Ends at 21:45", on the 24-hour clock in the TV's
+/// own zone.
+fn ends_at_text(end_unix_s: i64) -> String {
+    nj_platform::i18n::msg::core_ends_at(&crate::ui::fmt::local_time_of_day(end_unix_s))
 }
 
 /// Where the label's RIGHT edge sits: against the remaining clock while that is drawn, else at the
@@ -158,7 +139,7 @@ impl ClockWarm {
         }
         let minute = end_s.div_euclid(60);
         if self.ends.as_ref().map(|(m, _)| *m) != Some(minute) {
-            let text = ends_at_text(end_s, label_offset_s(end_s));
+            let text = ends_at_text(end_s);
             self.ends = CString::new(text).ok().map(|c| (minute, c));
         }
         if let Some((_, text)) = &self.ends {
@@ -1604,13 +1585,18 @@ pub(crate) fn draw_scrim(p: Painter) {
     );
 }
 
+/// The ground under whatever the transport draws at the top: the logo, the clock, or both.
+fn draw_top_scrim(p: Painter) {
+    p.rect(Rect::new(0.0, 0.0, SCR_W, ART_SCRIM_H), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+}
+
 /// The playing item's logo at the top left, over its own scrim. `false` while it is not in (or the
 /// item has none), and the caller keeps the text title.
 fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
     let (sid, rk) = (crate::route::cur_sid(ps), crate::route::cur_rk(ps));
     let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), &rk) else { return false };
     let (w, h) = crate::ui::hero_logo::fit(crate::ui::hero_logo::LogoRung::Compact, sw, sh, ART_MAX_W);
-    p.rect(Rect::new(0.0, 0.0, SCR_W, ART_SCRIM_H), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+    draw_top_scrim(p);
     p.tex(tex, Rect::new(SB_X, ART_TOP, w, h), 0.0, theme::TEXT_PRIMARY);
     true
 }
@@ -1916,7 +1902,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     // "Ends at 21:45" beside the remaining clock (issue #109). Measured on the '0'-template like
     // the clocks, so a changing digit never moves it; it gives way before either clock does.
     if bar.ends_at_s > 0 && !bar.live_edge {
-        let label = ends_at_text(bar.ends_at_s, label_offset_s(bar.ends_at_s));
+        let label = ends_at_text(bar.ends_at_s);
         let tmpl: String = label.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
         let w = measure.width_str(&tmpl, theme::size::CAPTION, true);
         let right = ends_at_right(sx + sw, rem_l, rem_shown);
@@ -2049,6 +2035,10 @@ pub(crate) fn draw_hud(
         let right = title_right(slot, row, measure);
         let paused = crate::player::TX.paused.load(Relaxed);
         let art = crate::player::title_art::logo() && draw_title_art(p, ps);
+        if super::wall_clock::shown() {
+            if !art { draw_top_scrim(p); }
+            super::wall_clock::draw_on_scrim(p);
+        }
         // title block under the playbar: for an episode, "S1, E1 · Episode Name" (white) sits above the
         // SHOW title; for a movie (or any extra, trailers included), the route ctxline over the movie
         // title. (Apple-TV layout.) Gated on `is_real_episode`, not `is_episode` — a show's trailer
@@ -2181,22 +2171,18 @@ mod tests {
 
     use super::*;
 
-    /// **The transport's clocks are resident before the draw, this second's and the next one's.**
-    /// On the TV the draw met each new clock string cold AFTER the back-buffer wait (`clear:12.4 …
-    /// textx2:1.1`, once a second under an open Tracks/More popover), which is what pushed those
-    /// frames past 20 ms. `ClockWarm::queue` is what `PlayerScreen::prepare` calls; the drain is
-    /// the presenting side's (`app::run::prepare_window`), ahead of the clear.
     /// Issue #109: the bar says when the title will END, as a time of day. 35 minutes left at
-    /// 20:10 UTC is 20:45; the same instant on a set an hour east of UTC reads 21:45.
+    /// 20:10 ends at 20:45.
     #[test]
     fn the_end_time_is_now_plus_what_remains_in_the_sets_own_zone() {
+        let _g = nj_base::testlock::serial();
         const NOW: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 20 * 3600 + 10 * 60;
         let min = 35 * 60 * 1_000_000_000;
         assert_eq!(ends_at_unix_s(NOW, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
-        assert_eq!(ends_at_text(NOW + min / 1_000_000_000, 0), nj_platform::i18n::msg::core_ends_at("20:45"));
-        assert_eq!(ends_at_text(NOW + min / 1_000_000_000, 3600), nj_platform::i18n::msg::core_ends_at("21:45"));
-        // Past midnight it wraps rather than reading 24:xx.
-        assert_eq!(ends_at_text(NOW + 4 * 3600 + 35 * 60, 0), nj_platform::i18n::msg::core_ends_at("00:45"));
+        // The words around `fmt::time_of_day`, whose own tests hold the zone and the midnight wrap.
+        let end = NOW + min / 1_000_000_000;
+        let read = crate::ui::fmt::time_of_day(end, crate::ui::fmt::local_offset_s(end));
+        assert_eq!(ends_at_text(end), nj_platform::i18n::msg::core_ends_at(&read));
     }
 
     /// A stream with no duration (Live TV, a probe that has not answered) and a playhead past the
@@ -2223,6 +2209,11 @@ mod tests {
         assert!(!ends_at_fits(300.0, 1000.0, 700.0 + 1.0), "wider than the room");
     }
 
+    /// **The transport's clocks are resident before the draw, this second's and the next one's.**
+    /// On the TV the draw met each new clock string cold AFTER the back-buffer wait (`clear:12.4 …
+    /// textx2:1.1`, once a second under an open Tracks/More popover), which is what pushed those
+    /// frames past 20 ms. `ClockWarm::queue` is what `PlayerScreen::prepare` calls; the drain is
+    /// the presenting side's (`app::run::prepare_window`), ahead of the clear.
     #[test]
     fn the_transport_clocks_are_rasterised_before_the_draw_and_one_second_ahead() {
         let _g = nj_base::testlock::serial();
