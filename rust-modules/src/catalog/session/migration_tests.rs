@@ -406,6 +406,9 @@ impl Drop for TempCanonicalState {
 #[test]
 fn live_load_and_update_use_the_canonical_authority() {
     let _serial = nj_base::testlock::serial();
+    // A read or write an earlier test left queued would otherwise land after the state root moves
+    // and install its own (empty) snapshot over the one this test is about to read back.
+    nj_base::storage_worker::drain_for_test();
     let _state = TempCanonicalState::new("live-authority");
     let session = fixture();
     assert!(matches!(
