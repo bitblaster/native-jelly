@@ -43,6 +43,57 @@ fn fmt_time(ns: i64, neg: bool) -> String {
     }
 }
 
+/// Clear space the "ends at" label keeps from the clock on either side of it.
+const ENDS_GAP: f32 = 24.0;
+
+/// **When the title will end** (issue #109), as UTC seconds: `now_s` plus what is left at the
+/// playhead the bar shows. 0 when there is nothing honest to say — no duration (Live TV, a probe
+/// that has not answered), a playhead at or past the end, or a wall clock that never ran. The sum
+/// stands still while playback runs (the remaining time shrinks as the clock advances) and moves
+/// while paused, which is the web client's behaviour too.
+fn ends_at_unix_s(now_s: i64, dur_ns: i64, pos_ns: i64) -> i64 {
+    if now_s <= 0 || dur_ns <= 0 || pos_ns >= dur_ns {
+        return 0;
+    }
+    now_s + (dur_ns - pos_ns.max(0)) / 1_000_000_000
+}
+
+/// The label for [`ends_at_unix_s`]'s answer: "Ends at 21:45", on the 24-hour clock in the zone
+/// `offset_s` east of UTC ([`crate::ui::fmt::local_offset_s`]).
+fn ends_at_text(end_unix_s: i64, offset_s: i64) -> String {
+    nj_platform::i18n::msg::core_ends_at(&crate::ui::fmt::time_of_day(end_unix_s, offset_s))
+}
+
+/// The set's zone offset for the label, asked of the C library at most once a minute rather than
+/// on every frame the bar is up (it may stat the zone file).
+fn local_offset_now(now_s: i64) -> i64 {
+    use std::sync::atomic::AtomicI64;
+    static MINUTE: AtomicI64 = AtomicI64::new(i64::MIN);
+    static OFFSET: AtomicI64 = AtomicI64::new(0);
+    let minute = now_s.div_euclid(60);
+    if MINUTE.swap(minute, Relaxed) != minute {
+        OFFSET.store(crate::ui::fmt::local_offset_s(now_s), Relaxed);
+    }
+    OFFSET.load(Relaxed)
+}
+
+/// The zone the label is read in: the set's own, except under a pinned clock, which reads as UTC
+/// so a capture of the bar is the same picture on every machine.
+fn label_offset_s(unix_s: i64) -> i64 {
+    if nj_base::wallclock::is_pinned() { 0 } else { local_offset_now(unix_s) }
+}
+
+/// Where the label's RIGHT edge sits: against the remaining clock while that is drawn, else at the
+/// bar's right end (`bar_right`).
+fn ends_at_right(bar_right: f32, rem_left: f32, rem_shown: bool) -> f32 {
+    if rem_shown { rem_left - ENDS_GAP } else { bar_right }
+}
+
+/// Whether a label `width` wide ending at `right` clears the elapsed clock (`el_right`) by a gap.
+fn ends_at_fits(el_right: f32, right: f32, width: f32) -> bool {
+    right - width > el_right + ENDS_GAP
+}
+
 /// The position the playbar SHOWS: a loading seek's target, else the live scrub preview, else the
 /// real playhead. One function because the draw ([`Playbar::live`]) and the clock prewarm
 /// ([`ClockWarm::queue_live`]) must resolve the same value, or the prewarm warms the wrong string.
@@ -79,6 +130,9 @@ pub(crate) struct ClockWarm {
     key: Option<(i64, i64)>,
     /// `(text, bold)` exactly as [`draw_playbar`] hands them to `Painter::text`.
     strings: Vec<(CString, c_int)>,
+    /// The "ends at" label ([`ends_at_text`]) and the wall-clock minute it was formatted for: it
+    /// changes once a minute, not once a second, so it is kept apart from `strings`.
+    ends: Option<(i64, CString)>,
 }
 
 impl ClockWarm {
@@ -90,7 +144,26 @@ impl ClockWarm {
             crate::player::TX.scrub_ns.load(Relaxed),
             crate::player::playpos_ns(),
         );
-        self.queue(pos, crate::player::duration_ns());
+        let dur = crate::player::duration_ns();
+        self.queue(pos, dur);
+        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_s(), dur, pos));
+    }
+
+    /// Queue the "ends at" label for `end_s` ([`ends_at_unix_s`]; 0 for none), formatted again only
+    /// when the minute it names moves.
+    fn queue_ends(&mut self, end_s: i64) {
+        if end_s <= 0 {
+            self.ends = None;
+            return;
+        }
+        let minute = end_s.div_euclid(60);
+        if self.ends.as_ref().map(|(m, _)| *m) != Some(minute) {
+            let text = ends_at_text(end_s, label_offset_s(end_s));
+            self.ends = CString::new(text).ok().map(|c| (minute, c));
+        }
+        if let Some((_, text)) = &self.ends {
+            nj_gfx::text::queue_prewarm(text.as_ptr(), theme::size::CAPTION, 0);
+        }
     }
 
     /// Queue the clocks [`draw_playbar`] draws at `pos_ns` of `dur_ns`, and one second on.
@@ -1675,6 +1748,9 @@ pub(crate) struct Playbar {
     /// A Live TV channel ([`crate::route::is_live`]): no duration and nothing to seek, so the bar
     /// stands full at the live edge and the clocks give way to a LIVE label.
     pub(crate) live_edge: bool,
+    /// When the title ends, UTC seconds ([`ends_at_unix_s`]); 0 draws no label. The detail page's
+    /// trailer transport leaves it 0: a trailer's end is not what the viewer is asking about.
+    pub(crate) ends_at_s: i64,
 }
 
 impl Playbar {
@@ -1716,6 +1792,11 @@ impl Playbar {
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             now,
             live_edge: crate::route::is_live(ps),
+            ends_at_s: if crate::route::is_live(ps) {
+                0
+            } else {
+                ends_at_unix_s(nj_base::wallclock::unix_s(), crate::player::duration_ns(), dispos)
+            },
         }
     }
 }
@@ -1830,6 +1911,19 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     if rem_shown {
         if let Ok(cs) = CString::new(rem.as_str()) {
             p.text(cs.as_ptr(), sx + sw, ty, theme::size::CAPTION, dim, 2, 0);
+        }
+    }
+    // "Ends at 21:45" beside the remaining clock (issue #109). Measured on the '0'-template like
+    // the clocks, so a changing digit never moves it; it gives way before either clock does.
+    if bar.ends_at_s > 0 && !bar.live_edge {
+        let label = ends_at_text(bar.ends_at_s, label_offset_s(bar.ends_at_s));
+        let tmpl: String = label.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let w = measure.width_str(&tmpl, theme::size::CAPTION, true);
+        let right = ends_at_right(sx + sw, rem_l, rem_shown);
+        if ends_at_fits(el_r, right, w) {
+            if let Ok(cs) = CString::new(label) {
+                p.text(cs.as_ptr(), right, ty, theme::size::CAPTION, dim, 2, 0);
+            }
         }
     }
     // transport state indicator just past the elapsed clock — the four-state READ-OUT resolved by
@@ -2092,6 +2186,43 @@ mod tests {
     /// textx2:1.1`, once a second under an open Tracks/More popover), which is what pushed those
     /// frames past 20 ms. `ClockWarm::queue` is what `PlayerScreen::prepare` calls; the drain is
     /// the presenting side's (`app::run::prepare_window`), ahead of the clear.
+    /// Issue #109: the bar says when the title will END, as a time of day. 35 minutes left at
+    /// 20:10 UTC is 20:45; the same instant on a set an hour east of UTC reads 21:45.
+    #[test]
+    fn the_end_time_is_now_plus_what_remains_in_the_sets_own_zone() {
+        const NOW: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 20 * 3600 + 10 * 60;
+        let min = 35 * 60 * 1_000_000_000;
+        assert_eq!(ends_at_unix_s(NOW, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
+        assert_eq!(ends_at_text(NOW + min / 1_000_000_000, 0), nj_platform::i18n::msg::core_ends_at("20:45"));
+        assert_eq!(ends_at_text(NOW + min / 1_000_000_000, 3600), nj_platform::i18n::msg::core_ends_at("21:45"));
+        // Past midnight it wraps rather than reading 24:xx.
+        assert_eq!(ends_at_text(NOW + 4 * 3600 + 35 * 60, 0), nj_platform::i18n::msg::core_ends_at("00:45"));
+    }
+
+    /// A stream with no duration (Live TV, a probe that has not answered) and a playhead past the
+    /// end have no end time to state: the label is absent, never "Ends at <now>".
+    #[test]
+    fn there_is_no_end_time_without_a_duration_or_remaining_time() {
+        assert_eq!(ends_at_unix_s(1_000, 0, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, -1, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 60_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 90_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(0, 60_000_000_000, 0), 0, "a clock that never ran is not a time");
+    }
+
+    /// The label gives way before either clock does: it needs a clear gap on both sides, and it
+    /// sits against the remaining clock while that is shown, else against the bar's right end.
+    #[test]
+    fn the_end_time_hides_before_it_could_touch_a_clock() {
+        // Remaining shown at x=1700: the label's right edge stops short of it.
+        assert_eq!(ends_at_right(1800.0, 1700.0, true), 1700.0 - ENDS_GAP);
+        assert_eq!(ends_at_right(1800.0, 1700.0, false), 1800.0);
+        // 300 px wide label with the elapsed clock ending at x=300 and the right edge at 1000.
+        assert!(ends_at_fits(300.0, 1000.0, 300.0));
+        assert!(!ends_at_fits(700.0, 1000.0, 300.0), "the playhead's clock is in the way");
+        assert!(!ends_at_fits(300.0, 1000.0, 700.0 + 1.0), "wider than the room");
+    }
+
     #[test]
     fn the_transport_clocks_are_rasterised_before_the_draw_and_one_second_ahead() {
         let _g = nj_base::testlock::serial();
