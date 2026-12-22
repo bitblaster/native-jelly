@@ -248,3 +248,57 @@ fn a_held_grid_never_runs_ahead_of_its_scroll() {
     }
     assert!(reached >= 12, "the hold walked down the grid: tile {reached}");
 }
+
+/// **A held UP climbs at the hold's own pace, as a held DOWN descends.** Measured on a television
+/// before the fix: 5 rows in a 3.5 s hold upward against 37 steps downward. Going down, the next
+/// row is always partly on screen; going up it is wholly under the pinned toolbar, so every step
+/// waited about half a second for the scroll to come fully to rest. The bound of
+/// [`a_held_grid_never_runs_ahead_of_its_scroll`] holds here too: the focused tile, or the one it
+/// came from, is on screen.
+#[test]
+fn a_held_up_climbs_at_the_holds_own_pace() {
+    use crate::ui::hold::{GridPending, Pacer};
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new();
+    let mut page = fixture.screen();
+    page.initial = false;
+    let mut engine = FocusEngine::new();
+    let last = page.pair.detail.elems.len() - 1;
+    let start = page.key(page.pair.detail.elem_at(last).unwrap());
+    engine.set(OWNER, start, Some(page.pair.groups_config().detail), By::Restore);
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::FocusMoved { from: None, to: start, by: By::Restore });
+    settle(&mut page, &mut engine, &fixture, 0);
+    let view = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+    let (mut pacer, mut grid) = (Pacer::IDLE, GridPending::IDLE);
+    pacer.press();
+    let mut links = Vec::new();
+    <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
+    let mut row = last / page.layout.cols();
+    let on_screen = |p: &Placed| crate::ui::focus::shown(p, view);
+    let mut took = 0;
+    for f in 0..900u32 {
+        let focus = engine.current(OWNER);
+        let Some(index) = focus.and_then(|k| page.pair.detail.index_of(k.elem)) else { row = 0; break };
+        row = index / page.layout.cols();
+        if row == 0 { break; }
+        let cx = fixture.cx(focus);
+        let place = |k: &FocusKey<u32>, at| Focusable::<HostFixture>::place(&page, &k.elem, &cx, at);
+        let (drawn, target) = (focus.and_then(|k| place(&k, At::Drawn)), focus.and_then(|k| place(&k, At::SpringTarget)));
+        let to = engine.probe_dir(OWNER, &page, &links, Dir::Up, &cx).map(|k| place(&k, At::Drawn));
+        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, view);
+        grid.add(pacer.due(true, 16 * f));
+        if grid.take(ready) { direction(&mut page, &mut engine, &fixture, Dir::Up); }
+        frame(&mut page, &mut engine, &fixture, 4_000 + 16 * f);
+        took = 16 * f;
+        let focus = engine.current(OWNER).expect("focus stays in the page");
+        if page.pair.detail.index_of(focus.elem).is_none() { continue; }
+        let cx = fixture.cx(Some(focus));
+        let place = |k: &FocusKey<u32>| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn);
+        let below = engine.probe_dir(OWNER, &page, &links, Dir::Down, &cx).and_then(|k| place(&k));
+        assert!(place(&focus).is_some_and(|p| on_screen(&p)) || below.is_some_and(|p| on_screen(&p)),
+            "frame {f}: the focused tile and the row below it are both off screen");
+    }
+    assert_eq!(row, 0, "the hold stopped at row {row}");
+    // Five rows are owed 0.4 s + 4 x 125 ms in; a quarter second more is the scroll's.
+    assert!(took <= 1_150, "five rows took {took} ms of hold");
+}

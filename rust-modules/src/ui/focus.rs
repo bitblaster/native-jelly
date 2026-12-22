@@ -821,8 +821,10 @@ pub fn shown(p: &Placed, view: Rect) -> bool {
 /// page's spring target names where its scroll is going (the Library's grid and shelves, Home's
 /// rows top to bottom) the focus is at most one step past the visible cells. Home's shelf places
 /// its spring target at the live sideways scroll, so along a shelf the first test carries it: the
-/// next card is already partly on screen. No destination (an edge) always goes; the move itself
-/// answers it as usual.
+/// next card is already partly on screen. **A step UP also goes while the current focus shows**:
+/// the row above is wholly under the Library's pinned toolbar, so waiting for the scroll to come to
+/// rest would hold a climb to about two rows a second, and the bound is the same one step. No
+/// destination (an edge) always goes; the move itself answers it as usual.
 pub fn grid_step_ready(drawn: Option<Placed>, target: Option<Placed>, to: Option<Option<Placed>>, view: Rect) -> bool {
     let Some(to) = to else { return true };
     let shows = |p: &Placed| shown(p, view);
@@ -830,7 +832,8 @@ pub fn grid_step_ready(drawn: Option<Placed>, target: Option<Placed>, to: Option
         (Some(d), Some(t)) => (d.rect.x - t.rect.x).abs() <= 1.0 && (d.rect.y - t.rect.y).abs() <= 1.0,
         _ => false,
     };
-    to.as_ref().is_some_and(shows) || settled
+    let climbs = |d: &Placed| to.as_ref().is_some_and(|t| t.rect.y + t.rect.h <= d.rect.y) && shows(d);
+    to.as_ref().is_some_and(shows) || drawn.as_ref().is_some_and(climbs) || settled
 }
 
 #[cfg(test)]
