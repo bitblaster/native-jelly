@@ -1042,7 +1042,7 @@ impl<'a> Jf<'a> {
                 None => key.to_string(),
             }
         };
-        let r = self.send(&path, Method::Get, None)?;
+        let r = self.c.jf_get_file(&path, &[crate::http::ACCEPT_JSON, &self.auth_header()])?;
         (r.ok() && !r.body.is_empty() && r.body.len() <= crate::catalog::SIDECAR_MAX_BYTES).then_some(r.body)
     }
 }
@@ -1122,7 +1122,7 @@ fn provider_key(scheme: &str) -> &'static str {
 }
 
 pub(super) fn parse<T: DeserializeOwned>(path: &str, body: &[u8]) -> Option<T> {
-    match serde_json::from_slice::<T>(body) {
+    match crate::http::compression::parse::<T>(body) {
         Ok(v) => Some(v),
         Err(e) => {
             nj_base::eventlog::log(&format!(
