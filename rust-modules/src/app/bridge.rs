@@ -608,6 +608,8 @@ impl Bridge {
     pub(crate) fn hand_off_jf(&mut self, creds: crate::auth::ReadyCreds) {
         self.jf_ready = Some(creds);
     }
+    #[cfg(test)]
+    pub(crate) fn take_jf_ready_for_test(&mut self) -> Option<crate::auth::ReadyCreds> { self.jf_ready.take() }
 
     pub(crate) fn take_content_reqs(&mut self) -> Vec<(MachineId, ContentReq, ReturnState<u32, PageMemory>)> {
         std::mem::take(&mut self.content_reqs)

@@ -130,6 +130,13 @@ fn mint(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Orig
     Ok(())
 }
 
+/// What [`admit_proved`] does in a build that needs the person's consent; a dev build admits a
+/// plaintext origin without a grant, so a test of one asks for it here.
+#[cfg(test)]
+pub(crate) fn mint_for_test(server_id: &str, origin: &Origin) {
+    mint(crate::catalog::grant::scope(), server_id, origin).expect("a plaintext origin and a named server");
+}
+
 /// After the identity moved (a sign-out, a user switch: `catalog::revoke_all`), mint again every
 /// grant whose server was proved on THIS network generation and is still allowed. No network:
 /// the machine at the address was proved already; only who is signed in changed.

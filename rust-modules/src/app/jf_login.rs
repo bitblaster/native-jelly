@@ -85,6 +85,12 @@ pub(super) fn execute(bridge: &mut super::bridge::Bridge, command: JfAuthCmd) {
 }
 
 fn adopt(bridge: &mut super::bridge::Bridge, origin: crate::catalog::Origin, signed_in: crate::jf::auth::SignedIn) {
+    // Whoever was signed in leaves first, as in `pick_user`: a person added from ANOTHER server
+    // would otherwise browse the previous one's server too, under the previous one's token.
+    // Revoking also ends the grant this very sign-in was allowed; its server was proved on this
+    // network a moment ago, so it is minted again before the install asks for it.
+    crate::catalog::revoke_all();
+    crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, signed_in.seat());
     let stored = Stored::new(&origin, &signed_in);
     crate::jf::store::set_live(Some(stored));
@@ -355,5 +361,83 @@ mod readmit_log_tests {
                 .is_some_and(|l| l.contains("NotJellyfin")),
             "a changed reason is logged whenever it happens"
         );
+    }
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    use crate::jf::auth::SignedIn;
+
+    fn person(server: char, user: char) -> SignedIn {
+        SignedIn { token: format!("token-{user}"), user_id: user.to_string().repeat(32), user_name: format!("person {user}"),
+            server_id: server.to_string().repeat(32), server_name: format!("server {server}"), server_version: "10.11".into(),
+            device_user: format!("person {user}"), image_tag: String::new() }
+    }
+
+    /// What `bridge::follow_auth_landing` does with a sign-in's handoff, down to the registry.
+    fn land(bridge: &mut super::super::bridge::Bridge, origin: &crate::catalog::Origin, who: SignedIn) {
+        super::adopt(bridge, origin.clone(), who);
+        let c = bridge.take_jf_ready_for_test().expect("a sign-in hands its credentials over");
+        crate::auth::install_captured_registry(&c.origin, &c.address, &c.token, c.tier, c.pin.as_ref(), &[], Some("cid"));
+    }
+
+    /// **Adding a user from another server leaves the first person's server behind.** The app shows
+    /// one Jellyfin user at a time. With the first server still registered, under the first
+    /// person's token, the person just added got both servers' libraries, and the first-run
+    /// Favourites question that only several sources ask.
+    #[test]
+    fn a_user_added_from_another_server_does_not_keep_the_first_ones() {
+        let _g = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-add-user");
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let (a, b) = (crate::catalog::Origin::parse("https://a.example.test").unwrap(),
+            crate::catalog::Origin::parse("https://b.example.test").unwrap());
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        land(&mut bridge, &a, person('a', '1'));
+        let first = crate::catalog::client_opt().expect("the first server is current");
+        assert_eq!(first.current_token(), "token-1");
+
+        land(&mut bridge, &b, person('b', '2'));
+        let live: Vec<_> = crate::catalog::server_ids().map(|id| crate::catalog::client_for(id).unwrap().origin().server_url()).collect();
+        assert_eq!(live, [b.server_url()], "only the added user's server is registered");
+        assert_eq!(first.current_token(), "", "the first person's token is out of every client");
+        assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-2");
+
+        // Someone else on the SAME server takes the slot over with their own token.
+        land(&mut bridge, &b, person('b', '3'));
+        assert_eq!(crate::catalog::server_ids().count(), 1);
+        assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-3");
+        nj_base::storage_worker::drain_for_test();
+        crate::jf::store::set_live(None);
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+    }
+
+    /// Dropping the previous person must not cost the new one the unencrypted connection they were
+    /// just allowed: their server keeps its grant, and the previous server loses its own.
+    #[test]
+    fn a_user_added_on_an_unencrypted_server_keeps_its_permission() {
+        let _g = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-add-user-plain");
+        crate::catalog::reset_servers_for_test();
+        crate::catalog::grant::reset_for_test();
+        crate::jf::seat::reset_for_test();
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        for (server, user, host) in [('a', '1', "http://192.0.2.10:8096"), ('b', '2', "http://192.0.2.20:8096")] {
+            let origin = crate::catalog::Origin::parse(host).unwrap();
+            let who = person(server, user);
+            crate::jf::store::set_plaintext(&who.server_id, &who.server_name, &origin, true);
+            crate::jf::plaintext::mint_for_test(&who.server_id, &origin);
+            let machine = crate::catalog::grant::jellyfin_machine(&who.server_id);
+            land(&mut bridge, &origin, who);
+            assert_eq!(crate::catalog::grant::granted_origin(&machine), Some(origin), "server {server}");
+        }
+        assert_eq!(crate::catalog::server_ids().count(), 1);
+        nj_base::storage_worker::drain_for_test();
+        crate::jf::store::forget_everything();
+        crate::catalog::reset_servers_for_test();
+        crate::catalog::grant::reset_for_test();
+        crate::jf::seat::reset_for_test();
     }
 }
