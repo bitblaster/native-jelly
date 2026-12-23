@@ -4964,8 +4964,35 @@ mod video_plane_gate_tests {
     //! the one consumer a unit test cannot drive). The gate-only half stayed beside the gate:
     //! `nj_machine::idle`'s `the_present_gate_answers_true_only_while_the_plane_bit_is_set`.
     use nj_machine::idle::{
-        invalidate, reset_for_test, should_present, take_local_damage, video_plane_bound,
+        damage_from_every_thread, invalidate, reset_for_test, should_present, take_local_damage, video_plane_bound,
     };
+
+    /// The gate's answers over one bind and unbind of the plane.
+    struct GateRun { damaged: bool, settled: bool, bound: [bool; 4], level_damage: u32, unbind: bool, after: bool }
+
+    /// `None` when another thread reported damage meanwhile.
+    fn gate_run() -> Option<GateRun> {
+        reset_for_test();
+        let _ = take_local_damage();
+        let mut player = crate::player::machine::Player::new();
+        assert!(!video_plane_bound(), "a fresh machine has no plane");
+        invalidate();
+        let (damaged, settled) = (should_present(0), should_present(16));
+
+        player.set_video_plane_bound(true);
+        assert!(video_plane_bound(), "the machine's edge is the gate's only input");
+        let bound = [32u32, 48, 64, 80].map(should_present);
+
+        let mut own = take_local_damage();
+        player.set_video_plane_bound(true);
+        let level_damage = take_local_damage();
+
+        player.set_video_plane_bound(false);
+        assert!(!video_plane_bound());
+        let (unbind, after) = (should_present(96), should_present(112));
+        own += level_damage + take_local_damage();
+        (damage_from_every_thread() == own).then_some(GateRun { damaged, settled, bound, level_damage, unbind, after })
+    }
 
     /// **Spec §9, §4.4, §16 risk 10 — the whole-frame gate is turned off by the PLANE'S BIT, not
     /// by the player route, and both of its edges are carried.**
@@ -4991,48 +5018,23 @@ mod video_plane_gate_tests {
     #[test]
     fn the_present_gate_answers_true_only_while_the_plane_is_bound() {
         let _g = nj_base::testlock::serial();
-        reset_for_test();
-        let mut player = crate::player::machine::Player::new();
-        assert!(!video_plane_bound(), "a fresh machine has no plane");
+        // The gate's damage bit belongs to the whole process, and a worker an earlier test left
+        // running may still set it: a run it got into says nothing, so it is taken again.
+        let run = (0..100).find_map(|_| gate_run()).expect("no undisturbed run in 100");
 
-        invalidate();
-        assert!(should_present(0), "the damage just raised selects this frame");
-        assert!(!should_present(16), "settled, inside the keepalive: nothing to send");
-
-        // ---- the TRUE edge, and what it buys ----
-        player.set_video_plane_bound(true);
-        assert!(video_plane_bound(), "the machine's edge is the gate's only input");
-        for t in [32u32, 48, 64, 80] {
-            assert!(
-                should_present(t),
-                "while the plane is bound every frame presents, unconditionally — nothing about                  this frame moved",
-            );
-        }
-
+        assert!(run.damaged, "the damage just raised selects this frame");
+        assert!(!run.settled, "settled, inside the keepalive: nothing to send");
+        assert_eq!(run.bound, [true; 4],
+            "while the plane is bound every frame presents, unconditionally — nothing about this frame moved");
         // A LEVEL is not an edge. Writing the same value again must publish nothing: a second
         // formula term feeding the gate is exactly what risk 10 names.
-        let _ = take_local_damage();
-        player.set_video_plane_bound(true);
-        assert_eq!(
-            take_local_damage(),
-            0,
-            "re-asserting the same bit raised damage — the bit is published on EDGES only",
-        );
-
-        // ---- the FALSE edge, on a frame that would otherwise not present ----
-        // Nothing else has happened: no input, no landing, no spring, and the keepalive is not due
-        // (LAST_PRESENT is 0 and KEEPALIVE_MS is 2000). Without the edge's own report this frame
-        // is skipped, and the last video frame stays on the panel behind a stale opaque region.
-        player.set_video_plane_bound(false);
-        assert!(!video_plane_bound());
-        assert!(
-            should_present(96),
-            "the unbind frame presents even though nothing else about it moved",
-        );
-        assert!(
-            !should_present(112),
-            "…and the frame after it is an ordinary idle frame again, which is the whole point",
-        );
+        assert_eq!(run.level_damage, 0, "re-asserting the same bit raised damage — the bit is published on EDGES only");
+        // The FALSE edge, on a frame that would otherwise not present: no input, no landing, no
+        // spring, and the keepalive is not due (LAST_PRESENT is 0 and KEEPALIVE_MS is 2000).
+        // Without the edge's own report this frame is skipped, and the last video frame stays on
+        // the panel behind a stale opaque region.
+        assert!(run.unbind, "the unbind frame presents even though nothing else about it moved");
+        assert!(!run.after, "…and the frame after it is an ordinary idle frame again, which is the whole point");
 
         // ---- claim 3: the loop asks the compositor on EVERY frame, from the bit ----
         let whole = std::fs::read_to_string(

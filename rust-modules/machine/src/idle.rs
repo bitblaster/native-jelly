@@ -417,6 +417,14 @@ pub fn take_local_damage() -> u32 {
     LOCAL_DAMAGE.with(|c| c.replace(0))
 }
 
+/// Damage reported so far by every thread. [`nj_base::testlock::serial`] keeps other TESTS out, but
+/// not a worker one of them left running, whose late `invalidate` opens the gate under a test
+/// asserting a quiet frame; comparing this with the test's own reports tells the two apart.
+#[cfg(any(test, feature = "test-support"))]
+pub fn damage_from_every_thread() -> u32 {
+    DAMAGE_GEN.load(Relaxed)
+}
+
 /// Drain leftover gate state so another module's spring test can assert a quiet frame.
 /// Callers still take [`nj_base::testlock::serial`] first — this is not the lock.
 #[cfg(any(test, feature = "test-support"))]
