@@ -3348,6 +3348,7 @@ fn collection_movie(sid: ServerId) -> Detail {
         part: "/library/parts/1".into(),
         collection: Some(crate::metadata::CollectionShelf {
             title: "Example Trilogy".into(),
+            rk: String::new(),
             section: 1,
             tag: 812,
             members: ["m1", "m2", "m3", "m4"].iter().map(|rk| collection_member(sid, rk)).collect(),
@@ -3476,10 +3477,26 @@ fn ok_on_the_heading_opens_the_collection_and_ok_on_a_member_opens_its_detail() 
         Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Collection(id))))
             if id.rk.is_empty() && id.sec == 1 && id.tag == 812 && id.name == "Example Trilogy")),
         "the page opens by section and tag; the collection store resolves the rating key");
+    clear();
+    let mut d = collection_movie(sid);
+    let shelf = d.collection.as_mut().unwrap();
+    (shelf.rk, shelf.section, shelf.tag) = ("c9".into(), 0, 0);
+    let _guard = { drop(_guard); install(d) };
+    let mut screen = bare(&_guard, sid, "m1");
+    let (_, effects) = step(&mut screen, &ScreenEvent::Activate(collection::HEADING_ELEM),
+        Some(collection::HEADING_ELEM));
+    assert!(effects.iter().any(|e| matches!(&e.fx,
+        Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Collection(id))))
+            if id.rk == "c9" && id.name == "Example Trilogy")),
+        "a collection named by its own key opens by that key");
     let member = collection::elem(1).unwrap();
     let (_, effects) = step(&mut screen, &ScreenEvent::Activate(member), Some(member));
     assert!(effects.iter().any(|e| matches!(&e.fx,
         Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { rk, .. }))) if rk == "m2")));
+    let own = collection::elem(0).unwrap();
+    let (_, effects) = step(&mut screen, &ScreenEvent::Activate(own), Some(own));
+    assert!(!effects.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Content(ContentReq::Push(_))))),
+        "the page's own film is already open");
     clear();
 }
 
@@ -3514,6 +3531,35 @@ fn the_heading_is_a_hover_focus_stop_that_wins_over_the_member_cards() {
     map.swap();
     let hit = map.resolve(Some(heading.entry), PointerKind::Click, placed.rect.cx(), placed.rect.cy(), None);
     assert_eq!(hit.hit, Some(heading));
+    clear();
+}
+
+/// Back to an episode of another season: the page is there, its season is still being read. OK then
+/// must not arm a press on the card, which the landing would complete as a play.
+#[test]
+fn ok_on_a_card_the_page_still_waits_for_is_taken_by_the_page() {
+    let sid = ServerId::UNSET;
+    let guard = install(detail(sid, "show"));
+    let mut screen = bare(&guard, sid, "show");
+    screen.sync_keys(test_store().view());
+    let elem = screen.next_elem;
+    screen.keys.push(DetailKey {
+        identity: DetailIdentity::Episode { sid, rk: "another season's".into(), text: false },
+        elem,
+    });
+    screen.restore_intent = Some(RestoreIntent { spot: Spot::default(), episode: None, season_requested: true });
+    screen.refresh = DetailRefreshPhase::Requested;
+    let press = |edge| ScreenEvent::Input(InputEvent {
+        at: Default::default(), source: nj_machine::machine::Source::Script,
+        kind: InputKind::Key { key: Key::Ok, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
+    });
+    for edge in [Edge::Down, Edge::Repeat] {
+        let (handled, effects) = step(&mut screen, &press(edge), Some(elem));
+        assert!(handled == Handled::Yes && effects.is_empty(), "{edge:?}");
+    }
+    let listed = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
+    let (handled, _) = step(&mut screen, &press(Edge::Down), Some(listed));
+    assert!(handled == Handled::No, "a card that is there is the engine's to press");
     clear();
 }
 
