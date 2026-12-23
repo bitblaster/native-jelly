@@ -4235,7 +4235,7 @@ fn read_locked(canonical: persistence::CanonicalRead) -> ReadState {
                     retry_canonical: false,
                 },
                 Err(error) => {
-                    nj_base::eventlog::log(&format!("session: canonical record is invalid: {error}"));
+                    nj_base::eventlog::log(&format!("session: canonical record is invalid: {}", crate::http::json_fault(&error)));
                     ReadState::Blocked
                 }
             }
@@ -4482,7 +4482,7 @@ fn publish_identities(s: &Session) {
         }
     }
     v.push(s.server.origin().host().to_string());
-    nj_base::eventlog::scrub::set_identities(v);
+    nj_base::eventlog::scrub::set_identities(nj_base::eventlog::scrub::IdentityOwner::Session, v);
 }
 
 /// Load the persisted session, ensuring a stable `client_id` exists (generated + saved on first
