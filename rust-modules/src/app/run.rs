@@ -1655,11 +1655,10 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 if let Some((kind, start)) = offer {
                     log(&format!("marker offer: {kind:?} at {}s", start / 1000));
                 }
-                // A segment beginning puts the HUD ON SCREEN and offers the row — the timer,
-                // the DISMISSAL and the ring in one act, because raising the timer alone left
-                // the tile behind a transport nobody drew. `HudState::raise_for_offer` is where
-                // that rule, its resting-position clause and the bug are written down.
-                player.hud.raise_for_offer(fr.now, fr.ctrl.primary_btn());
+                // Up Next puts the HUD ON SCREEN; a Skip pill stands alone over the bare video
+                // and leaves a hidden HUD hidden. `HudState::offer_began` holds that rule.
+                let shown = player.hud_up(&app.player.session, fr.now);
+                player.hud.offer_began(fr.ctrl, shown, fr.now);
             } else if crate::appkit::player_hud::standin_left_the_ring(
                 player.hud.was_standin,
                 fr.ctrl,
@@ -1672,6 +1671,12 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 // fired on a user who walked UP to the discs on purpose, yanking the ring back
                 // the same frame and making OK on a disc unreachable by remote.
                 player.hud.nav = HudNav::HOME;
+                // A press still in flight was aimed at that stand-in, and commits on whatever the
+                // row holds by then: it goes with its control.
+                if app.ok_armed {
+                    app.input.press.cancel();
+                    app.ok_armed = false;
+                }
             }
             player.hud.was_standin = !fr.ctrl.is_discs();
             player.publish();
@@ -4361,6 +4366,8 @@ mod lifecycle_regression_tests {
             &mut rig.app.adapters.player,
             vec![crate::screens::registry::PlayerReq::Exit],
             fr.now,
+            fr.ctrl,
+            false,
             &mut rig.app.refresh_hubs_at,
             &mut rig.app.pages,
             &mut rig.app.bridge,
@@ -4727,6 +4734,161 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,
+    /// so the skip itself runs in `activate_player_row`, which ends by re-arming the linger, and
+    /// the seek it asks for is a loading state that shows the transport unless it is dismissed.
+    /// Both came up over the film on the television. With the transport already up, a skip keeps
+    /// it up as before.
+    #[test]
+    fn skipping_from_the_lone_pill_leaves_the_transport_down() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED skipping_from_the_lone_pill_leaves_the_transport_down: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        struct Restore(u8);
+        impl Drop for Restore { fn drop(&mut self) { crate::player::restore_state_for_test(self.0); } }
+        let _restore = Restore(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        let marker = crate::metadata::Marker { kind: crate::metadata::MarkerKind::Intro,
+            start_ms: 1_000, end_ms: 60_000, final_seg: false };
+        let slot = crate::appkit::player_hud::slot_for(Some(marker), false, crate::route::NextEpisodeMode::Countdown);
+        let now = 10_000;
+        let mut skip = |until: u32| {
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+            let app = &mut rig.app;
+            let player = super::super::bridge::player_mut(&mut app.pages).expect("premise: the player is mounted");
+            player.slot = slot;
+            player.transport = true;
+            player.hud.dismissed = false; // a bound key has just cleared any dismissal
+            player.hud.until = until;
+            assert_eq!(player.skip_alone(&app.player.session, now), until == 0, "premise");
+            let mut refresh = 0;
+            unsafe {
+                activate_player_row(&mut app.player.session, &mut app.adapters.player, slot, now,
+                    &mut refresh, &mut app.pages, &mut app.bridge);
+            }
+            let up = |app: &App, t| super::super::bridge::player(&app.pages).unwrap().hud_up(&app.player.session, t);
+            let after = up(app, now + 16);
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Seeking);
+            (after, up(app, now + 32))
+        };
+        assert_eq!(skip(0), (false, false), "(after the skip, while its seek loads): the film stays bare");
+        assert!(skip(now + 1_000).0, "a skip from the visible transport keeps it up");
+    }
+
+    /// One mounted, playing player with the lone Skip pill up, and an OK key-down sent through the
+    /// real ingest. `released` puts the key-up in the same input batch. The page is dispatched and
+    /// its requests are drained against `row`, the control row the loop resolved for this frame.
+    fn press_ok_on_the_lone_pill(rig: &mut Rig, now: u32, released: bool,
+        row: crate::appkit::player_hud::ControlSlot) {
+        let app = &mut rig.app;
+        crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+        let _ = app.bridge.take_player_reqs();
+        let player = super::super::bridge::player_mut(&mut app.pages).expect("premise: the player is mounted");
+        player.slot = intro_pill();
+        player.transport = true;
+        player.hud = HudState { was_standin: !row.is_discs(), ..HudState::IDLE };
+        assert!(player.skip_alone(&app.player.session, now), "premise: the pill stands alone");
+        clock::set_replay(now);
+        let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+        fr.now = now;
+        fr.ctrl = row;
+        app.ev = crate::app::events::encode_key(crate::ui::consts::SDLK_RETURN, 0, true);
+        event(app, &mut fr, SDL_KEYDOWN);
+        if released {
+            app.ev = crate::app::events::encode_key(crate::ui::consts::SDLK_RETURN, 0, false);
+            event(app, &mut fr, SDL_KEYUP);
+        }
+        let inputs = std::mem::take(&mut app.inputs);
+        super::super::bridge::frame(&mut app.pages, &mut app.bridge,
+            nj_machine::machine::Tick { ms: now, dt_us: 16_000 }, inputs);
+        super::super::content::content_requests(app, &fr);
+    }
+
+    fn intro_pill() -> crate::appkit::player_hud::ControlSlot {
+        crate::appkit::player_hud::slot_for(
+            Some(crate::metadata::Marker { kind: crate::metadata::MarkerKind::Intro,
+                start_ms: 1_000, end_ms: 60_000, final_seg: false }),
+            false, crate::route::NextEpisodeMode::Countdown)
+    }
+
+    struct RestorePlayback(u8);
+    impl Drop for RestorePlayback {
+        fn drop(&mut self) { crate::player::restore_state_for_test(self.0); }
+    }
+
+    /// **A tap whose key-up shares the key-down's input batch still commits as a tap.** The loop
+    /// releases its press at ingest, but the page's press is armed when its request is drained,
+    /// later in the same frame: the release found nothing armed and was lost, so the skip waited
+    /// for the one-second hold ceiling. A key still down waits for its release as before.
+    #[test]
+    fn an_ok_released_before_its_press_is_armed_commits_without_the_hold_ceiling() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED an_ok_released_before_its_press_is_armed_commits_without_the_hold_ceiling: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _restore = RestorePlayback(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        for (now, released) in [(10_000u32, true), (20_000, false)] {
+            press_ok_on_the_lone_pill(&mut rig, now, released, intro_pill());
+            assert!(rig.app.ok_armed, "premise: OK on the pill arms the row press");
+            let mut committed = false;
+            for t in (now + 16..now + 500).step_by(16) {
+                rig.app.input.press.tick(t, 0.016);
+                committed |= rig.app.input.press.take_commit(t);
+            }
+            assert_eq!(committed, released, "released in the batch: {released}");
+            rig.app.input.press.cancel();
+            rig.app.ok_armed = false;
+            rig.app.down_sym = 0;
+        }
+    }
+
+    /// **A press on a Skip pill dies with the pill.** The press commits a beat after the key and
+    /// acts on whatever the control row holds by then: when the segment ended in between, that was
+    /// the discs, and an OK meant to skip opened the Subtitles menu. Both orders: the segment ends
+    /// while the press is in flight, and it ends on the very frame that delivers the key (the page
+    /// still answers for the row it last drew).
+    #[test]
+    fn a_press_on_a_skip_pill_is_dropped_when_its_segment_ends() {
+        use crate::appkit::player_hud::{ControlSlot, Controls};
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_press_on_a_skip_pill_is_dropped_when_its_segment_ends: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _restore = RestorePlayback(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        let discs = ControlSlot::Discs(Controls::NONE);
+        for (now, row) in [(10_000u32, intro_pill()), (20_000, discs)] {
+            press_ok_on_the_lone_pill(&mut rig, now, true, row);
+            let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+            fr.now = now + 16;
+            fr.ctrl = discs;
+            unsafe { playback_tick(&mut rig.app, &mut fr); }
+            assert!(!rig.app.ok_armed && !rig.app.input.press.is_live(),
+                "the segment ended {}: nothing is left to commit",
+                if row.is_discs() { "as the key arrived" } else { "mid-press" });
+            let player = super::super::bridge::player(&rig.app.pages).unwrap();
+            assert_eq!(player.hud.nav.focus, 0, "…and the ring is back at rest");
+            rig.app.down_sym = 0;
+        }
     }
 
     /// **"Back hides controls", through the real loop.** The screen-level test drives
