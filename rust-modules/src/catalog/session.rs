@@ -622,9 +622,9 @@ pub struct Session {
     /// The server fallback font text subtitles are drawn in, by file name; empty is Inter.
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     pub(crate) subtitle_font: String,
-    /// The player HUD shows the item's logo at the top left instead of its title.
-    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) player_logo: bool,
+    /// How the player HUD names the playing item — see [`PlayerTitle`].
+    #[serde(default, deserialize_with = "de_soft_player_title", skip_serializing_if = "is_default_player_title")]
+    pub(crate) player_logo: PlayerTitle,
     /// **What the player does when an episode with a successor reaches its credits** — see
     /// [`NextEpisodeMode`]. Install-wide like [`Session::playback_quality`]. Absence is
     /// Countdown, which is what every build before the field did. Skipped at the default so a
@@ -783,8 +783,8 @@ struct CanonicalSessionPreferences {
     subtitle_position: SubtitlePosition,
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     subtitle_font: String,
-    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
-    player_logo: bool,
+    #[serde(default, deserialize_with = "de_soft_player_title", skip_serializing_if = "is_default_player_title")]
+    player_logo: PlayerTitle,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
@@ -843,7 +843,7 @@ impl Default for CanonicalSessionPreferences {
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
             subtitle_font: String::new(),
-            player_logo: false,
+            player_logo: PlayerTitle::Text,
             next_episode_mode: NextEpisodeMode::Countdown,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
@@ -1370,6 +1370,26 @@ impl SubtitleSize {
     pub(crate) fn index(self) -> u8 {
         Self::LADDER.iter().position(|&s| s == self).unwrap_or(1) as u8
     }
+}
+
+/// How the player's controls name the playing item (#100): its title as text, or its logo at the top
+/// left at one of four sizes. Install-wide; an item without a logo keeps the text whatever this says.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlayerTitle {
+    #[default]
+    Text,
+    Small,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl PlayerTitle {
+    /// The text, then the logo sizes smallest first — the order the picker lists them in.
+    pub(crate) const LADDER: [Self; 5] = [Self::Text, Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
+    pub(crate) fn from_index(i: u8) -> Self { Self::LADDER.get(i as usize).copied().unwrap_or_default() }
+    pub(crate) fn index(self) -> u8 { self as u8 }
 }
 
 /// The persisted subtitle vertical placements, lowest first — install-wide like [`SubtitleTone`].
@@ -2516,12 +2536,17 @@ where
     Ok(serde_json::from_value::<String>(v).unwrap_or_default())
 }
 
-fn de_soft_player_logo<'de, D>(d: D) -> Result<bool, D::Error>
+/// `true` is what the first builds with a logo stored, before it had sizes: [`PlayerTitle::Medium`].
+/// Anything else this build does not know is the text title.
+fn de_soft_player_title<'de, D>(d: D) -> Result<PlayerTitle, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| v.as_bool()).unwrap_or(false))
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(PlayerTitle::default()) };
+    if v.as_bool() == Some(true) { return Ok(PlayerTitle::Medium); }
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
+fn is_default_player_title(value: &PlayerTitle) -> bool { *value == PlayerTitle::default() }
 
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
@@ -2841,13 +2866,13 @@ impl Session {
         next
     }
 
-    pub(crate) fn player_logo(&self) -> bool {
+    pub(crate) fn player_title(&self) -> PlayerTitle {
         self.player_logo
     }
 
-    pub(crate) fn with_player_logo(&self, logo: bool) -> Self {
+    pub(crate) fn with_player_title(&self, title: PlayerTitle) -> Self {
         let mut next = self.clone();
-        next.player_logo = logo;
+        next.player_logo = title;
         next
     }
 
@@ -6526,6 +6551,27 @@ mod server_key_pin_tests {
 #[cfg(test)]
 mod playback_navigation_preferences_tests {
     use super::*;
+    /// The text title is the default and is not written; every size survives a save; and the plain
+    /// `true` of the builds before the sizes reads as Medium rather than losing the logo.
+    #[test]
+    fn the_player_title_keeps_its_size_and_reads_the_old_switch() {
+        assert!(!serde_json::to_string(&Session::default()).unwrap().contains("player_logo"));
+        for (json, want) in [("true", PlayerTitle::Medium), ("false", PlayerTitle::Text), ("null", PlayerTitle::Text),
+            ("\"huge\"", PlayerTitle::Text), ("\"extra_large\"", PlayerTitle::ExtraLarge)] {
+            let s: Session = serde_json::from_str(&format!("{{\"player_logo\":{json}}}")).unwrap();
+            assert_eq!(s.player_title(), want, "{json}");
+        }
+        for title in PlayerTitle::LADDER {
+            assert_eq!(PlayerTitle::from_index(title.index()), title);
+            let s = Session::default().with_player_title(title);
+            let (public, protected) = split_canonical(&s).unwrap();
+            for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+                serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
+                assert_eq!(restored.player_title(), title);
+            }
+        }
+    }
+
     #[test]
     fn show_clock_is_opt_in_and_survives_the_split_and_join() {
         for json in ["{}", r#"{"show_clock":"unknown"}"#, r#"{"show_clock":null}"#] {

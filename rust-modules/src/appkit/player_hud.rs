@@ -13,6 +13,8 @@ use crate::ui::theme;
 use crate::ui::widgets::{
     ControlGround, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton,
 };
+use crate::catalog::session::PlayerTitle;
+use crate::ui::hero_logo::LogoRung;
 use crate::ui::{Env, Painter, Rect, View};
 use std::ffi::CString;
 use std::os::raw::{c_int, c_uint};
@@ -29,9 +31,24 @@ fn hud_env() -> Env {
 // both are already well above the couch floor; they're named here rather than left as bare literals.
 const HUD_TITLE_SZ: i32 = 54;
 /// The playback logo ([`draw_title_art`]): where it sits, how wide it may be, and its ground.
-const ART_TOP: f32 = 60.0;
-const ART_MAX_W: f32 = 480.0;
+const ART_TOP: f32 = crate::ui::consts::MARGIN_Y;
+/// The widest logo: what the server is asked for (`app::adapters::poster`'s `LOGO_REQ_W`), so no
+/// size stretches the picture.
+const ART_MAX_W: f32 = 600.0;
 const ART_SCRIM_H: f32 = 260.0;
+
+/// The logo's size rule at each setting. The heights are where a 5:1 wordmark lands, so its widths
+/// are 270, 360, 480 and 600; Small is the detail page's compact mark.
+fn art_rung(title: PlayerTitle) -> Option<LogoRung> {
+    let rung = |h: f32, h_max: f32| LogoRung::Custom { area: 5.0 * h * h, h_min: h, h_max, fallback_sz: theme::size::TITLE };
+    match title {
+        PlayerTitle::Text => None,
+        PlayerTitle::Small => Some(LogoRung::Compact),
+        PlayerTitle::Medium => Some(rung(72.0, 104.0)),
+        PlayerTitle::Large => Some(rung(96.0, 136.0)),
+        PlayerTitle::ExtraLarge => Some(rung(120.0, 176.0)),
+    }
+}
 
 /// the shared playback clock ([`crate::ui::fmt::clock`]) with the HUD's leading '-' for remaining
 fn fmt_time(ns: i64, neg: bool) -> String {
@@ -1600,17 +1617,19 @@ pub(crate) fn draw_scrim(p: Painter) {
 }
 
 /// The ground under whatever the transport draws at the top: the logo, the clock, or both.
-fn draw_top_scrim(p: Painter) {
-    p.rect(Rect::new(0.0, 0.0, SCR_W, ART_SCRIM_H), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+/// `bottom` is how far down that reaches: the ground outlasts it by the air a small logo has.
+fn draw_top_scrim(p: Painter, bottom: f32) {
+    p.rect(Rect::new(0.0, 0.0, SCR_W, (bottom * 1.8).max(ART_SCRIM_H)), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
 }
 
 /// The playing item's logo at the top left, over its own scrim. `false` while it is not in (or the
 /// item has none), and the caller keeps the text title.
 fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
+    let Some(rung) = art_rung(crate::player::title_art::title()) else { return false };
     let (sid, rk) = (crate::route::cur_sid(ps), crate::route::cur_rk(ps));
     let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), &rk) else { return false };
-    let (w, h) = crate::ui::hero_logo::fit(crate::ui::hero_logo::LogoRung::Compact, sw, sh, ART_MAX_W);
-    draw_top_scrim(p);
+    let (w, h) = crate::ui::hero_logo::fit(rung, sw, sh, ART_MAX_W);
+    draw_top_scrim(p, ART_TOP + h);
     p.tex(tex, Rect::new(SB_X, ART_TOP, w, h), 0.0, theme::TEXT_PRIMARY);
     true
 }
@@ -2048,9 +2067,9 @@ pub(crate) fn draw_hud(
     if transport {
         let right = title_right(slot, row, measure);
         let paused = crate::player::TX.paused.load(Relaxed);
-        let art = crate::player::title_art::logo() && draw_title_art(p, ps);
+        let art = draw_title_art(p, ps);
         if super::wall_clock::shown() {
-            if !art { draw_top_scrim(p); }
+            if !art { draw_top_scrim(p, 0.0); }
             super::wall_clock::draw_on_scrim(p);
         }
         // title block under the playbar: for an episode, "S1, E1 · Episode Name" (white) sits above the

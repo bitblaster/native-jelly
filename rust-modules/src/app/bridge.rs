@@ -2603,7 +2603,7 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
         crate::route::restore_subtitle_size(saved.subtitle_size());
         crate::route::restore_subtitle_position(saved.subtitle_position());
         crate::player::sub_font::restore(saved.subtitle_font());
-        crate::player::title_art::restore(saved.player_logo());
+        crate::player::title_art::restore(saved.player_title());
         crate::route::restore_next_episode_mode(saved.next_episode_mode());
         crate::route::restore_skip_interval(saved.skip_interval());
         crate::route::restore_root_back(saved.root_back());
