@@ -1563,7 +1563,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         if self.channel_entry.open() {
             let reach = self.channel_entry.best(channel_numbers(ps)).and_then(|at| crate::route::channel_lineup(ps).get(at))
                 .map(|row| row.title.as_str());
-            channel_entry::draw(f.painter, &self.channel_entry, reach, f.measure);
+            channel_entry::draw(f.painter, &self.channel_entry, reach, channel_entry::TOP, f.measure);
         }
         if self.repair_alert.visible() {
             self.repair_alert.draw_scrim();
@@ -3085,12 +3085,13 @@ mod repair_confirmation_tests {
 
     /// Over a live channel the number keys type a channel number: one no other number goes on
     /// from tunes at once, a shorter one after the badge's timeout, and the channel already
-    /// playing tunes nothing.
+    /// playing tunes nothing. Typed against the PUBLISHED session, which is what a screen is handed
+    /// (found on a television: the copy carried no queue, so every number was "No channel").
     #[test]
     fn a_typed_channel_number_tunes_that_channel() {
         let _g = nj_base::testlock::serial();
         let lineup = [("10", "1"), ("20", "2"), ("21", "21"), ("30", "3")];
-        let ps = crate::route::live_session_for_test(&lineup, "10");
+        let ps = crate::route::live_session_for_test(&lineup, "10").publication();
         crate::route::reset_player_control_for_test(&ps);
         let mut page = PlayerScreen::new(EntryId(1));
         assert_eq!(digit_at(&mut page, &ps, '3', Edge::Down, 0), tune("30"));
