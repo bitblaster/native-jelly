@@ -45,7 +45,8 @@
 # CAUTION: the RUSTFLAGS *environment variable* replaces this list wholesale rather than
 # appending to it — and the Makefile now ALWAYS sets it, because --remap-path-prefix needs
 # $CARGO_HOME/$RUSTUP_HOME interpolated and a cargo config cannot expand an env var. So this
-# list is the fallback for cargo invoked another way, and the Makefile repeats it verbatim.
+# list is the fallback for cargo invoked another way, and the Makefile repeats it verbatim, adding
+# `-C codegen-units=1` for RELEASE=1.
 # Do not add a partial RUSTFLAGS anywhere, and keep the two lists in step.
 #
 # Consequence worth knowing: a `make` build and a hand-typed `cargo build --target …` now
