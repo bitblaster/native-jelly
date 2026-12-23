@@ -36,8 +36,13 @@ struct ListingData {
     jump: Option<(char, usize)>,
     sort_idx: usize,
     sort_desc: bool,
-    /// each value filter's chosen value
-    chosen: Dims<Option<Arc<FilterEntry>>>,
+    /// each value filter's chosen values
+    chosen: super::filters::Picks,
+    match_all: bool,
+    /// Titles are dropped here, so the server's own positions are not this listing's.
+    thinned: bool,
+    /// The listing goes on past `total`, which is only what has been found so far.
+    more: bool,
     unwatched: bool,
     cursor: Option<Arc<super::Cursor>>,
 }
@@ -84,11 +89,28 @@ impl ListingSnapshot {
         self
     }
 
+    /// A value filter's menu values.
+    #[cfg(test)]
+    pub(crate) fn with_values(mut self, dim: FilterDim, values: Vec<FilterEntry>) -> Self {
+        if let Some(data) = &mut self.data {
+            data.values[dim] = Arc::new(values);
+        }
+        self
+    }
+
     /// A requery's publication: the same section under a new query generation.
     #[cfg(test)]
     pub(crate) fn with_query(mut self, query: u32) -> Self {
         if let Some(data) = &mut self.data {
             data.id.query = query;
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_more(mut self, more: bool) -> Self {
+        if let Some(data) = &mut self.data {
+            data.more = more;
         }
         self
     }
@@ -166,6 +188,9 @@ impl ListingSnapshot {
                 sort_idx: 0,
                 sort_desc: false,
                 chosen: Dims::default(),
+                match_all: false,
+                thinned: false,
+                more: false,
                 unwatched: false,
                 cursor: None,
             }),
@@ -219,6 +244,10 @@ impl<'a> ListingView<'a> {
     pub(crate) fn total(self) -> i64 {
         self.0.data.as_ref().map_or(-1, |s| s.total)
     }
+    /// Is the server's listing still being read past [`Self::total`]?
+    pub(crate) fn more(self) -> bool {
+        self.0.data.as_ref().is_some_and(|s| s.more)
+    }
     pub(crate) fn fetch(self) -> SecFetch {
         self.0.data.as_ref().map_or(SecFetch::Loading, |s| s.fetch)
     }
@@ -265,12 +294,19 @@ impl<'a> ListingView<'a> {
     pub(crate) fn genre(self) -> Option<&'a GenreEntry> {
         self.chosen(FilterDim::Genre)
     }
-    /// A value filter AS APPLIED — `None` while a type the filters do not apply to is listed
+    /// A value filter's first chosen value AS APPLIED — `None` while a type the filters do not apply to is listed
     /// ([`super::LibraryType::filters`]).
     pub(crate) fn chosen(self, dim: FilterDim) -> Option<&'a FilterEntry> {
-        let data = self.0.data.as_ref()?;
-        data.library_type.filters().then_some(())?;
-        data.chosen[dim].as_deref()
+        self.picks(dim).first().map(|entry| &**entry)
+    }
+    /// All of a value filter's chosen values AS APPLIED.
+    pub(crate) fn picks(self, dim: FilterDim) -> &'a [Arc<FilterEntry>] {
+        self.0.data.as_ref().filter(|data| data.library_type.filters())
+            .map_or(&[], |data| data.chosen[dim].as_slice())
+    }
+    /// Must a title carry every chosen value of a filter, or any one of them?
+    pub(crate) fn match_all(self) -> bool {
+        self.0.data.as_ref().is_some_and(|s| s.match_all)
     }
     /// The Unwatched filter AS APPLIED — `false` while collections are listed, even though the
     /// section keeps the switch for when its own type is listed again.
@@ -281,11 +317,13 @@ impl<'a> ListingView<'a> {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
     }
     /// Title order only, and not for seasons or episodes: their `SortName`s start with numbers, so
-    /// every letter would mean the end of the list.
+    /// every letter would mean the end of the list. Nor while titles are dropped here: the server's
+    /// place for a letter is a place in its own, longer listing.
     pub(crate) fn rail_available(self) -> bool {
         use super::LibraryType::{Episodes, Seasons};
         self.id().is_some()
             && !matches!(self.library_type(), Seasons | Episodes)
+            && !self.0.data.as_ref().is_some_and(|s| s.thinned)
             && self
                 .sorts()
                 .get(self.sort_index())
@@ -354,6 +392,9 @@ impl super::BrowseState {
                     sort_idx: state.sort_idx,
                     sort_desc: state.sort_desc,
                     chosen: Dims(FilterDim::ALL.map(|dim| state.dims[dim].chosen.clone())),
+                    match_all: state.match_all,
+                    thinned: state.plan.as_ref().is_some_and(|plan| !plan.keep.is_empty()),
+                    more: state.next.is_some(),
                     unwatched: state.unwatched,
                     cursor: state.cursor.clone(),
                 }),

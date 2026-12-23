@@ -193,6 +193,8 @@ pub(crate) struct LibraryScreen {
     /// A filter is on, applied or queued ([`Self::queued_filters`]): the clear controls exist. A
     /// projection of the listing and `pending`, like `listed`.
     filtered: bool,
+    /// The listing goes on past what is loaded; a projection like `listed`.
+    more: bool,
     keys: KeyRegistry,
     pair: MasterDetail<RailPart, GridPart, Regions>,
     /// The heading row's group: per section and epoch, registered beside the pair's.
@@ -249,7 +251,7 @@ impl LibraryScreen {
     pub(crate) fn new(entry: EntryId, instance: InstanceId, kind: SecKind) -> Self {
         let layout = Layout::new(false, &[], 0, false);
         Self {
-            entry, instance, kind, wanted_kind: Some(kind), listed: Default::default(), filtered: false, keys: KeyRegistry::default(),
+            entry, instance, kind, wanted_kind: Some(kind), listed: Default::default(), filtered: false, more: false, keys: KeyRegistry::default(),
             pair: MasterDetail::new(
                 RailPart::new(entry, RAIL_GROUP), GridPart::new(entry, GRID_GROUP),
                 MasterDetailLayout { master: Rect::FULL, detail: Rect::FULL },
@@ -330,6 +332,7 @@ impl LibraryScreen {
     fn sync<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) {
         let listing = H::listing(cx);
         self.listed = listing.library_type();
+        self.more = listing.more();
         self.filtered = self.filters_on(cx);
         self.layout = self.layout.with_episodes(self.listed == crate::browse::LibraryType::Episodes);
         let directory = H::directory(cx);
@@ -498,6 +501,7 @@ impl LibraryScreen {
     }
 
     fn relayout(&mut self, focus: Option<FocusKey<u32>>) {
+        let had_more = self.layout.more;
         let grid_focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.pair.detail.index_of(key.elem));
         self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), false);
@@ -532,6 +536,12 @@ impl LibraryScreen {
         self.target_layout.status = self.layout.status;
         self.layout.empty = self.readout == Readout::Empty;
         self.target_layout.empty = self.layout.empty;
+        self.layout.more = self.more && self.readout == Readout::Grid;
+        self.target_layout.more = self.layout.more;
+        // The band below the last row left with the end of the read: come back up to the page's end.
+        if had_more && !self.layout.more {
+            self.scroll_target = self.scroll_target.min(self.target_layout.max_scroll());
+        }
         self.pair.detail.set_geometry(self.layout, self.scroll.pos, self.target_layout, self.scroll_target);
     }
 
@@ -848,8 +858,9 @@ impl LibraryScreen {
         }, match action {
             GridAction::Sort { key, desc } => crate::stores::browse::QueryEdit::Sort { key, desc },
             GridAction::Unwatched { desired } => crate::stores::browse::QueryEdit::Unwatched(desired),
-            GridAction::Genre { id } => crate::stores::browse::QueryEdit::Genre(id),
-            GridAction::Tag { id } => crate::stores::browse::QueryEdit::Tag(id),
+            GridAction::Genre { ids } => crate::stores::browse::QueryEdit::Genre(ids),
+            GridAction::Tag { ids } => crate::stores::browse::QueryEdit::Tag(ids),
+            GridAction::MatchAll { desired } => crate::stores::browse::QueryEdit::MatchAll(desired),
             GridAction::LibraryType(kind) => crate::stores::browse::QueryEdit::LibraryType(kind),
             GridAction::ClearFilters => crate::stores::browse::QueryEdit::ClearFilters,
         }));
@@ -992,8 +1003,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 let action = match edit {
                     QueryEdit::Sort { key, desc } => GridAction::Sort { key: key.clone(), desc: *desc },
                     QueryEdit::Unwatched(desired) => GridAction::Unwatched { desired: *desired },
-                    QueryEdit::Genre(id) => GridAction::Genre { id: id.clone() },
-                    QueryEdit::Tag(id) => GridAction::Tag { id: id.clone() },
+                    QueryEdit::Genre(ids) => GridAction::Genre { ids: ids.clone() },
+                    QueryEdit::Tag(ids) => GridAction::Tag { ids: ids.clone() },
+                    QueryEdit::MatchAll(desired) => GridAction::MatchAll { desired: *desired },
                     QueryEdit::LibraryType(kind) => GridAction::LibraryType(*kind),
                     QueryEdit::ClearFilters => GridAction::ClearFilters,
                 };
@@ -1003,8 +1015,21 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     GridAction::Unwatched { desired } => *desired == applied.unwatched(),
                     GridAction::ClearFilters => !applied.unwatched()
                         && crate::browse::FilterDim::ALL.iter().all(|&dim| applied.chosen(dim).is_none()),
-                    _ => false,
+                    GridAction::MatchAll { desired } => *desired == applied.match_all(),
+                    GridAction::Genre { .. } | GridAction::Tag { .. } => action.pick().is_some_and(|(dim, ids)|
+                        crate::browse::same_values(applied.picks(dim), |entry| &entry.id, ids)),
+                    GridAction::Sort { .. } | GridAction::LibraryType(_) => false,
                 };
+                // With nothing queued, a change that lists the same titles needs no fade: the value is
+                // already applied, or it is the match mode while no filter holds two values.
+                if self.pending.section().is_none() && self.pending.grid().is_none() && self.address(cx) == Some(target) {
+                    if undone { return Handled::Yes; }
+                    if matches!(action, GridAction::MatchAll { .. })
+                        && crate::browse::FilterDim::ALL.iter().all(|&dim| applied.picks(dim).len() < 2) {
+                        self.store(target, LibraryWork::Commit { select: false, choice: false, query: Some(edit.clone()) }, fx);
+                        return Handled::Yes;
+                    }
+                }
                 if undone && self.pending.section().is_none() && self.address(cx) == Some(target)
                     && self.grid_fade.cancel() {
                     self.pending.cancel_grid();

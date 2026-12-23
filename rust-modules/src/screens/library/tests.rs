@@ -796,8 +796,8 @@ fn pending_semantic_commits_change_the_library_state_hash() {
     let target = GridTarget { epoch: 1, sid: crate::catalog::ServerId::from_raw(0), section: 1, query: 1 };
     let actions = [GridAction::Unwatched { desired: true }, GridAction::Unwatched { desired: false },
         GridAction::Sort { key: "titleSort".into(), desc: false }, GridAction::Sort { key: "titleSort".into(), desc: true },
-        GridAction::Sort { key: "addedAt".into(), desc: true }, GridAction::Genre { id: None },
-        GridAction::Genre { id: Some("7".into()) }];
+        GridAction::Sort { key: "addedAt".into(), desc: true }, GridAction::Genre { ids: Vec::new() },
+        GridAction::Genre { ids: vec!["7".into()] }, GridAction::MatchAll { desired: true }];
     let mut hashes = vec![empty, with_section];
     for action in actions {
         page.pending.request_grid(target.clone(), action);
@@ -1232,6 +1232,43 @@ fn the_letters_are_reached_through_clear_filters() {
     assert_eq!(engine.current_group(OWNER), Some(page.pair.groups_config().master), "RIGHT enters the letters");
     direction(&mut page, &mut engine, &fixture, Dir::Left);
     assert_eq!(engine.current(OWNER), Some(page.key(CLEAR)));
+}
+
+/// The last loaded row is not the end while the listing is still being read: the page goes on
+/// below it and says so, and says it too when the read fails.
+#[test]
+fn a_listing_still_being_read_says_so_under_its_last_row() {
+    use crate::ui::widgets::StatusKind;
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let whole = fixture.listing.clone();
+    let mut page = fixture.screen();
+    let end = page.target_layout.max_scroll();
+    let last = page.pair.detail.elems.len() - 1;
+    page.reveal(page.key(page.pair.detail.elem_at(last).unwrap()), By::Dir, &fixture.cx(None));
+    assert!(page.more_status(&fixture.cx(None)).is_none(), "nothing under the last row of a whole listing");
+
+    fixture.listing = whole.clone().with_more(true);
+    page.sync(&fixture.cx(None));
+    assert!(page.target_layout.max_scroll() > end);
+    page.reveal(page.key(page.pair.detail.elem_at(last).unwrap()), By::Dir, &fixture.cx(None));
+    page.scroll.jump(page.scroll_target);
+    let (band, kind) = page.more_status(&fixture.cx(None)).unwrap();
+    assert_eq!(kind, StatusKind::Working);
+    assert!(band.y >= page.layout.row_y(last / page.layout.cols(), page.scroll.pos) + page.layout.card_h());
+    assert!(band.y + band.h <= SCR_H, "on screen with focus on the last row: {band:?}");
+
+    let total = whole.view().total();
+    fixture.listing = whole.clone().with_more(true).with_fetch(SecFetch::Failed, total);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.readout, Readout::Grid, "what was read stays");
+    assert_eq!(page.more_status(&fixture.cx(None)).unwrap().1, StatusKind::Failed);
+    assert!(!page.failed_caption(&fixture.cx(None)).is_empty());
+
+    fixture.listing = whole;
+    page.sync(&fixture.cx(None));
+    assert!(page.more_status(&fixture.cx(None)).is_none());
+    assert!(page.scroll_target <= end, "the page does not stay below its end");
 }
 
 #[test]
@@ -1804,7 +1841,7 @@ fn library_filtered_by(genre: &str) -> (Fixture, crate::stores::Stores, crate::c
     for query in [
         crate::stores::browse::QueryEdit::Sort { key: "year".into(), desc: true },
         crate::stores::browse::QueryEdit::Unwatched(true),
-        crate::stores::browse::QueryEdit::Genre(Some("g1".into())),
+        crate::stores::browse::QueryEdit::Genre(vec!["g1".into()]),
     ] {
         stores.browse_run(BrowseCmd::Addressed { target,
             work: LibraryWork::Commit { select: false, choice: false, query: Some(query) } });
@@ -1862,6 +1899,34 @@ fn clear_filters_stands_beside_filter_keeps_the_sort_and_hands_focus_to_filter()
     let cx = fixture.cx(None);
     assert!(page.place(&CLEAR, &cx, At::SpringTarget).is_none());
     assert_eq!(<LibraryScreen as Focusable<HostFixture>>::reconcile(&page, page.key(CLEAR), &cx).elem, FILTER);
+}
+
+/// A menu that stays open can ask for what is already listed, or change the match mode while no
+/// filter holds two values. Neither lists other titles, so the grid does not fade.
+#[test]
+fn an_edit_that_lists_the_same_titles_does_not_fade_the_grid() {
+    use crate::stores::browse::QueryEdit;
+    let _guard = nj_base::testlock::serial();
+    let (fixture, _stores, _session) = filtered_library();
+    let mut page = fixture.screen();
+    let mut edit = |edit: QueryEdit| {
+        let cx = fixture.cx(None);
+        let target = page.address(&cx).unwrap();
+        let mut output = Vec::new();
+        let mut present = nj_machine::present::Present::new();
+        page.step(&ScreenEvent::App(AppMsg::LibraryEdit { target, edit }), &cx,
+            &mut Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present));
+        let sent: Vec<QueryEdit> = output.into_iter().filter_map(|effect| match effect.fx {
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::Addressed {
+                work: LibraryWork::Commit { query, .. }, .. }))) => query,
+            _ => None,
+        }).collect();
+        (sent, page.pending.grid().is_some(), page.grid_fade.is_swapping())
+    };
+    assert_eq!(edit(QueryEdit::Genre(vec!["g1".into()])), (vec![], false, false), "already chosen");
+    assert_eq!(edit(QueryEdit::Tag(vec![])), (vec![], false, false), "already All");
+    assert_eq!(edit(QueryEdit::MatchAll(true)), (vec![QueryEdit::MatchAll(true)], false, false), "committed at once");
+    assert_eq!(edit(QueryEdit::Genre(vec![])), (vec![], true, true), "another listing still fades");
 }
 
 #[test]
