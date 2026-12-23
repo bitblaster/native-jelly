@@ -369,3 +369,14 @@ every difference counter zero, frames and grades equal to the recorded ledger. F
 replay gate runs in the Linux job of Simulator CI. The audio-routes pull request (#86) re-recorded
 these anchors on its own code; whichever of the two merges second re-records them on the merged
 code.
+
+**Letter jumps, clear filters and multi-value filters (23 December 2026):** #127, #133 and #134 landed
+together, and each moves the shape: `PmsMovie` gains `initial`, `LibraryScreen` gains `jump`,
+`LibraryRail` drops `starts`, the pending grid action can be "clear filters", and the menu records its
+pinned values, its letter strip and several chosen values, and the listing says when it goes on. The anchors were captured afresh once, on the
+combined code, against the seed-1 mock server in the Linux simulator (Xvfb, software GL; Settings and
+Flow 12 with `WSL_DISTRO_NAME=synthetic-recording` `SDL_VIDEODRIVER=x11`) and replaced with
+`tools/nativejelly-rec rerecord` (shape `11925134467131152387` to `6441281704065769728`), anchors
+preserved. The Home, Settings and Filmography flows contain 929, 1414 and 906 frames. All three
+replayed SAME in Targets and Resolve on two consecutive runs of `tests/replay_fixtures.py`. Nothing was
+hand-edited.
