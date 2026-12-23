@@ -1476,8 +1476,9 @@ pub(crate) unsafe fn construct(
     let pause_resume_at: Option<u32> = None;
     let prev = 0u32;
     // Home data refresh, armed on every player exit (Stop/BACK/EOS): the hubs are refetched a
-    // beat later so the final timeline PUT lands first — Continue Watching then shows the new
-    // resume point / next episode instead of the state from boot.
+    // beat later (a debounce), and only once the final `stopped` report has been attempted
+    // (`route::timeline_stops_settled`) — Continue Watching then shows the new resume point /
+    // next episode instead of the state from boot.
     let refresh_hubs_at = 0u32;
 
     let ev = [0u8; 128];
@@ -1514,6 +1515,7 @@ pub(crate) unsafe fn construct(
         deep_link: super::deep_link::take_launch(),
         prev,
         refresh_hubs_at,
+        refresh_detail_after_playback: None,
         library_poll: Default::default(),
         plaintext_upgrade: Default::default(),
         ev,

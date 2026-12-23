@@ -299,6 +299,11 @@ pub(crate) struct App {
     pub(crate) deep_link: Option<deep_link::Pending>,
     pub(crate) prev: u32,
     pub(crate) refresh_hubs_at: u32,
+    /// The detail page a player just returned to, still owed a fetch of its item: the resume
+    /// point and watch state it was opened with predate everything that was just watched. Armed
+    /// by `content::restore_played_entry`, spent by `run::playback_tick` once the stop's report
+    /// has been handed to the server (`route::timeline_stops_settled`).
+    pub(crate) refresh_detail_after_playback: Option<crate::stores::viewstate::DetailRefresh>,
     /// Noticing a library change on the server (`stores::library_poll`), stepped every frame.
     pub(crate) library_poll: crate::stores::library_poll::LibraryPoll,
     /// The HTTPS retry for servers on a plaintext grant (`plex::grant::UpgradeRetry`), stepped

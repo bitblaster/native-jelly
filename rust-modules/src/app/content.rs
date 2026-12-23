@@ -2202,13 +2202,24 @@ pub(crate) fn restore_played_entry(app: &mut App) {
     // spot, a copy of the same thing kept beside the tree.
     let Some(entry) = app.pages.nav.top_page() else { return };
     let AppArg::Content(ContentArg::Detail { sid, rk }) = &entry.arg else { return };
+    let meta = app.bridge.metadata_view();
+    let played_episode = meta.playing().filter(|p| p.sid == *sid)
+        .and_then(|_| meta.now_playing())
+        .filter(|n| n.is_episode && n.detail_rk == *rk);
+    // The page's item was fetched before the playback that just ended: its resume point (the
+    // Play button's offset) and watch state are the ones it was opened with. Fetch it again —
+    // `run::playback_tick` does, once the stop's report has reached the server, so the answer
+    // carries the position it reported. Field report: a film stopped at 38 min started again
+    // from 0 on the same page's Play.
+    app.refresh_detail_after_playback = Some(crate::stores::viewstate::DetailRefresh {
+        sid: *sid,
+        rk: rk.clone(),
+        keep: played_episode.map(|_| crate::route::cur_rk(&app.player.session)),
+    });
     let Some(instance) = entry.inst.as_ref().map(|i| i.id) else { return };
     let PageMemory::Detail(memory) = &entry.ret.memory else { return };
     let mut spot = memory.spot.clone();
-    let meta = app.bridge.metadata_view();
-    let episode = meta.playing().filter(|p| p.sid == *sid)
-        .and_then(|_| meta.now_playing())
-        .filter(|n| n.is_episode && n.detail_rk == *rk)
+    let episode = played_episode
         .map(|n| { spot.season = Some(n.season); crate::route::cur_rk(&app.player.session) });
     if episode.is_some() {
         app.pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),
