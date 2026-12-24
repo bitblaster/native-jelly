@@ -108,6 +108,7 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         preview_started_for: None,
         preview_had_picture: false,
         trailer_ctl: trailer::Transport::IDLE,
+        drawn_flow: std::cell::Cell::new(None),
         refresh: DetailRefreshPhase::None,
         refresh_gen: 0,
         restore_intent: None,
@@ -3930,5 +3931,121 @@ fn the_sideways_glide_moves_the_related_shelf_and_the_episode_strip() {
         to: FocusKey { entry, elem: ep }, by: By::Dir }, Some(ep));
     for i in 61..=200 { step(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(ep)); }
     assert!(screen.episode_scroll.pos < 1.0, "a key's move brings the strip back to its focus: {}", screen.episode_scroll.pos);
+    clear();
+}
+
+/// Extras and similar titles land above About, and similar titles below a focused Cast card. The
+/// section the viewer is in stays where it is drawn, with the scroll and with its target.
+#[test]
+fn a_row_landing_above_the_focus_does_not_move_what_is_on_screen() {
+    use crate::ui::fixture::FixtureMeasure;
+    let mut item = detail(ServerId::UNSET, "m");
+    item.is_show = false;
+    item.cast = vec![crate::metadata::Cast {
+        tag: "p".into(), role: String::new(), thumb: String::new(), id: 1, tag_key: String::new(),
+    }];
+    let guard = install(item.clone());
+    let mut screen = bare(&guard, ServerId::UNSET, "m");
+    screen.sync_keys(test_store().view());
+    let landing = ScreenEvent::StoreChanged(StoreId::Metadata.ord(), 1);
+    for (elem, section, free) in [
+        (Some(about::CARD_ELEM), section::SectionId::About, false),
+        (screen.key_of(Located::Cast(0)), section::SectionId::Cast, false),
+        // the pointer moved the page down to About; the focus is still on the hero
+        (Some(hero::ELEM_PLAY), section::SectionId::About, true),
+        // a panel over the page has the focus
+        (None, section::SectionId::About, false),
+    ] {
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(item.clone()));
+        let before = screen.ensure_layout(&item, &FixtureMeasure);
+        screen.free = free;
+        screen.scroll_target = before.top[section as usize] - crate::ui::detail_layout::TOP_MARGIN;
+        screen.scroll = Spring::at(screen.scroll_target);
+        screen.drawn_flow.set(Some(before));
+        let drawn_at = before.top[section as usize] - screen.scroll.pos;
+
+        let mut landed = item.clone();
+        landed.related = vec![crate::metadata::Related { rk: "r".into(), ..Default::default() }];
+        landed.extras = vec![crate::metadata::Extra { rk: "x".into(), ..Default::default() }];
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(landed.clone()));
+        step(&mut screen, &landing, elem);
+        let after = screen.ensure_layout(&landed, &FixtureMeasure);
+        assert_eq!(after.top[section as usize] - screen.scroll.pos, drawn_at, "{section:?} moved");
+        assert_eq!(screen.scroll_target, screen.scroll.pos, "{section:?} would scroll");
+    }
+    clear();
+}
+
+/// Another title took the show's place in the store while its page was covered. Both ways back ask
+/// for the season the page was left on.
+#[test]
+fn a_page_that_comes_back_without_its_data_asks_for_the_season_it_left() {
+    let guard = install(detail(ServerId::UNSET, "other"));
+    let left = Spot { season: Some(2), ..Default::default() };
+    for refresh in [DetailRefreshPhase::None, DetailRefreshPhase::Deferred] {
+        let mut screen = bare(&guard, ServerId::UNSET, "show");
+        screen.restore(&left, test_store().view());
+        screen.refresh = refresh;
+        let (_, entered) = step(&mut screen, &ScreenEvent::Enter(crate::ui::screen::Enter::Restored), None);
+        assert!(entered.iter().any(|e| matches!(
+            &e.fx,
+            Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::RequestDetail { season: Some(2), .. })))
+        )));
+    }
+    clear();
+}
+
+/// The item of a fresh open can already be there while its rows are out (the read began before the
+/// page): that read is still this page's, and a second one is not started.
+#[test]
+fn a_fresh_open_does_not_ask_again_while_its_rows_are_on_their_way() {
+    let guard = install(detail(ServerId::UNSET, "other"));
+    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "show");
+    let mut so_far = detail(ServerId::UNSET, "show");
+    so_far.pending.related = true;
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_so_far_for_test(state, adapter, generation, so_far));
+    let mut screen = bare(&guard, ServerId::UNSET, "show");
+    let fresh = ScreenEvent::Enter(crate::ui::screen::Enter::Fresh { focus: crate::ui::screen::FocusTarget::ContainerGroup(nj_machine::machine::GroupId(0)) });
+    let asks = |screen: &mut DetailScreen| step(screen, &fresh, None).1.iter().any(|e| matches!(
+        &e.fx,
+        Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::RequestDetail { .. })))
+    ));
+    assert!(!asks(&mut screen));
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_for_test(state, adapter, ServerId::UNSET, "show", generation, Some(detail(ServerId::UNSET, "show"))));
+    assert!(asks(&mut screen), "a later open reads the item again");
+    clear();
+}
+
+/// While the page waits for the row it goes back to, nothing below the hero is drawn, so the pointer
+/// must find nothing there. The hero's buttons stay, and the cards come back with the row.
+#[test]
+fn a_page_waiting_for_its_row_registers_no_stops_below_the_hero() {
+    let sid = ServerId::UNSET;
+    let guard = install(detail(sid, "other"));
+    let related = crate::metadata::Related { rk: "r".into(), ..Default::default() };
+    let whole = Detail { related: vec![related], ..detail(sid, "show") };
+    let mut so_far = detail(sid, "show");
+    so_far.pending.related = true;
+    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), sid, "show");
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_so_far_for_test(state, adapter, generation, so_far));
+    let mut screen = bare(&guard, sid, "show");
+    screen.restore(&Spot { section: section::SectionId::Related.raw(), ..Default::default() }, test_store().view());
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let context = cx(&measure, None);
+    let stops = |screen: &DetailScreen| -> Vec<u32> {
+        let mut draw = DrawFrame::new(&context, crate::ui::Painter::root());
+        screen.record_stops(&mut draw);
+        draw.into_stops().iter().map(|stop| stop.key.elem).collect()
+    };
+    let waiting = stops(&screen);
+    assert!(waiting.contains(&hero::ELEM_PLAY));
+    assert!(waiting.iter().all(|elem| hero::HeroCtl::of_elem(*elem).is_some()), "unseen stops: {waiting:?}");
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_for_test(state, adapter, sid, "show", generation, Some(whole)));
+    screen.sync_keys(test_store().view());
+    assert!(stops(&screen).contains(&about::CARD_ELEM));
     clear();
 }
