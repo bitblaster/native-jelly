@@ -15,7 +15,8 @@
 //!
 //! The sort/filter MENUS are server-driven: the first page of a section is requested with
 //! `includeMeta=1` and the response's `Meta.Type[]` supplies the Sort entries; each value
-//! filter's list (genres, tags) is fetched lazily (`kick_values`) when its submenu opens. Nothing
+//! filter's list (genres, tags) is fetched once the library's page is on screen (`preload_values`),
+//! or when a menu that shows it asks first (`kick_values`). Nothing
 //! menu-shaped is hardcoded, with one measured exception: PMS 1.43.4 never advertises a
 //! play-count sort in `Meta.Type[].Sort` on any section type, yet it DOES honour
 //! `sort=viewCount:desc`/`:asc` on movie and show sections (an unrecognised key 500s the whole
@@ -65,6 +66,9 @@ const PAGE: usize = 60;
 /// attempt can also park a worker in `connect(2)` for its full timeout, so a short backoff would
 /// keep one thread permanently occupied for a server that is simply switched off.
 const SRC_RETRY_CD: u32 = 600; // ~10 s at 60 fps
+
+/// Frames between attempts at a request the viewer is waiting on.
+const RETRY_CD: u32 = 120; // ~2 s at 60 fps
 
 // ---- the granted roster: the SOURCE dimension of the table ----------------------------------
 
@@ -522,8 +526,12 @@ struct DimState {
     values: Arc<Vec<FilterEntry>>,
     /// where each index letter starts in `values`
     runs: Arc<LetterRuns>,
-    /// a value-list fetch LANDED (even empty) — `kick_values` won't re-spawn
-    done: bool,
+    /// what the last value-list fetch did; an empty list is an answer
+    fetch: SecFetch,
+    /// [`SecState::changes`] when `values` were asked for
+    asked_at: u32,
+    /// frames until the values may be asked for again after a failure
+    retry_cd: u32,
 }
 
 /// What the last page fetch for a section produced — Loading / Ready / **Failed**, per SECTION
@@ -542,7 +550,7 @@ struct DimState {
 /// state and the store TOGETHER (`screens::library`'s `readout`, where that whole decision lives as
 /// one pure function) rather than reading the state alone — the same rule `pms::HubState` and
 /// `StatusKind::Empty` state, that an empty answer is an answer and only a fault is a fault.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum SecFetch {
     /// no page fetch for this section's current query has produced an ANSWER yet.
     ///
@@ -550,6 +558,7 @@ pub(crate) enum SecFetch {
     /// `RETRY_CD` counts down AND while the retry itself is out, so the user reads one steady
     /// "couldn't load this" rather than a spinner blinking back every two seconds. `Loading` is
     /// therefore the FIRST attempt only, and a query returns to it exactly once — at `requery`.
+    #[default]
     Loading,
     /// the server answered — the store is whatever it says, possibly legitimately empty
     Ready,
@@ -593,6 +602,8 @@ struct SecState {
     unwatched: bool,
     /// the value filters: each dimension's choices, menu values and fetch state
     dims: Dims<DimState>,
+    /// How often the library has changed on the server since this section was first listed.
+    changes: u32,
     /// Must a title carry every chosen value of a dimension, or any one of them?
     match_all: bool,
     /// How this query's filters are shared between the server and this client, worked out with its
@@ -740,6 +751,7 @@ impl Default for SecState {
             sort_desc: false,
             unwatched: false,
             dims: Dims::default(),
+            changes: 0,
             match_all: false,
             plan: None,
             sorts: Arc::default(),
@@ -799,16 +811,35 @@ impl SecState {
         self.listing_stale = false;
     }
 
-    /// A value list landed for `dim`: the menu keeps the first answer and only the values the
-    /// listing can filter by.
+    /// Has the library changed since `dim`'s values were asked for? They stand until the page has
+    /// fetched them again.
+    fn values_stale(&self, dim: FilterDim) -> bool {
+        self.dims[dim].fetch == SecFetch::Ready && self.dims[dim].asked_at != self.changes
+    }
+
+    /// The request for `dim`'s values that went out `asked_at` ended; `None`: it failed.
+    fn land_values_answer(&mut self, dim: FilterDim, answer: Option<Vec<FilterEntry>>, runs: LetterRuns, asked_at: u32) {
+        match answer {
+            Some(list) => {
+                self.land_values(dim, list, runs);
+                self.dims[dim].asked_at = asked_at;
+            }
+            // A list in hand is still a list, and nobody waits for the newer one.
+            None if self.dims[dim].fetch == SecFetch::Ready => self.dims[dim].retry_cd = SRC_RETRY_CD,
+            None => {
+                self.dims[dim].fetch = SecFetch::Failed;
+                self.dims[dim].retry_cd = RETRY_CD;
+            }
+        }
+    }
+
+    /// A value list landed for `dim`: the menu keeps only the values the listing can filter by.
     fn land_values(&mut self, dim: FilterDim, mut list: Vec<FilterEntry>, runs: LetterRuns) {
         let values = &mut self.dims[dim];
-        values.done = true;
-        if values.values.is_empty() {
-            list.retain(|entry| dim.accepts(entry));
-            values.values = Arc::new(list);
-            values.runs = Arc::new(runs);
-        }
+        values.fetch = SecFetch::Ready;
+        list.retain(|entry| dim.accepts(entry));
+        values.values = Arc::new(list);
+        values.runs = Arc::new(runs);
     }
 
     /// Every term of a listing the server filters by itself.
@@ -1061,7 +1092,8 @@ impl BrowseState {
             || adapter.jump_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || self.jump_to_ask().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
             || adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-            || self.states.iter().any(|state| state.hubs.needs_tick()) {
+            || self.states.iter().any(|state| state.hubs.needs_tick()
+                || FilterDim::ALL.iter().any(|&dim| state.dims[dim].retry_cd > 0)) {
             return true;
         }
         if adapter.fetching.load(Ordering::SeqCst) {
@@ -1134,6 +1166,7 @@ impl BrowseState {
                 continue;
             }
             let Some(state) = self.states.get_mut(i) else { continue };
+            state.changes = state.changes.wrapping_add(1);
             if i == current && library_on_stack {
                 state.listing_stale = true;
             } else {
@@ -1287,7 +1320,8 @@ impl BrowseState {
         if others + ids.len() > filters::MAX_PICKS {
             return false;
         }
-        let find = |id: &S| state.dims[dim].values.iter().find(|entry| entry.id == id.as_ref()).cloned().map(Arc::new);
+        // A value chosen before may have left a list that was fetched again.
+        let find = |id: &S| state.dims[dim].values.iter().chain(state.dims[dim].chosen.iter().map(|entry| &**entry)).find(|entry| entry.id == id.as_ref()).cloned().map(Arc::new);
         let Some(chosen) = ids.iter().map(find).collect::<Option<Vec<_>>>() else {
             return false;
         };
@@ -1476,7 +1510,7 @@ impl BrowseState {
         done: bool,
         flag: impl Fn(&BrowseAdapter) -> &AtomicBool,
         mail: impl Fn(&BrowseAdapter) -> &Mutex<Option<DirectoryResult<T>>> + Send + 'static,
-        fetch: impl FnOnce(&'static crate::catalog::Client) -> (Vec<T>, LetterRuns) + Send + 'static,
+        fetch: impl FnOnce(&'static crate::catalog::Client) -> Option<(Vec<T>, LetterRuns)> + Send + 'static,
     ) {
         let current = self.cur();
         if self.states.get(current).is_none() || done {
@@ -1492,40 +1526,60 @@ impl BrowseState {
         if flag(&adapter).swap(true, Ordering::SeqCst) {
             return;
         }
-        let library_type = self.states[current].library_type;
+        let (library_type, asked_at) = (self.states[current].library_type, self.states[current].changes);
         let epoch = self.table_epoch();
         let worker_adapter = Arc::clone(&adapter);
         let spawned = nj_base::task::spawn_small("directory", move || {
-            let (list, runs) = catch_unwind(AssertUnwindSafe(|| fetch(client))).unwrap_or_default();
+            let (list, runs) = catch_unwind(AssertUnwindSafe(|| fetch(client))).ok().flatten().unzip();
             *mail(&worker_adapter).lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
                 epoch,
                 sec: current,
                 client,
                 token_gen,
                 library_type,
+                asked_at,
                 list,
-                runs,
+                runs: runs.unwrap_or_default(),
             });
         });
         if !spawned {
             flag(&adapter).store(false, Ordering::SeqCst);
         }
     }
+    /// Fetch the current library's value lists ahead of the menus that show them, and again after the
+    /// library changed if `refresh`. One that never arrived is left to those menus once it has failed, so a server
+    /// that cannot answer is not asked over and over behind a page nobody is filtering.
+    fn preload_values(&self, adapter: &Arc<BrowseAdapter>, refresh: bool) {
+        for dim in FilterDim::ALL {
+            if self.cur_state().is_some_and(|state| state.dims[dim].fetch == SecFetch::Loading || refresh && state.values_stale(dim)) {
+                self.fetch_values(adapter, dim);
+            }
+        }
+    }
+    /// A menu shows `dim`'s values: fetch them unless they are here. A stale list is not replaced
+    /// under the reader.
     fn kick_values(&self, adapter: &Arc<BrowseAdapter>, dim: FilterDim) {
-        let done = self
-            .cur_state()
-            .map(|state| state.dims[dim].done)
-            .unwrap_or(true);
+        if self.cur_state().is_some_and(|state| state.dims[dim].fetch != SecFetch::Ready) {
+            self.fetch_values(adapter, dim);
+        }
+    }
+    /// Fetch `dim`'s values unless they are on their way or failed a moment ago.
+    fn fetch_values(&self, adapter: &Arc<BrowseAdapter>, dim: FilterDim) {
+        let done = self.cur_state().is_none_or(|state| state.dims[dim].retry_cd > 0);
         let current = self.cur();
         let Some(section) = self.sections.get(current) else { return };
         let Some(state) = self.states.get(current) else { return };
         let (key, metadata_type) = (section.key, state.library_type.plex_type(section.kind));
         self.kick_directory(adapter, done, |a| &a.values_fetching[dim], move |a| &a.values_result[dim], move |client| {
-            let mut list = client.section_directory(key, dim.term(), metadata_type).map_or_else(Vec::new, |mc| mc.directory.iter()
+            let mut list = client.section_directory(key, dim.term(), metadata_type)?.directory.iter()
                 .map(|directory| FilterEntry { id: directory.key.clone(), title: directory.title.clone() })
-                .collect());
+                .collect();
+            #[cfg(feature = "devtriggers")]
+            let began = std::time::Instant::now();
             let runs = order_values(dim, &mut list);
-            (list, runs)
+            #[cfg(feature = "devtriggers")]
+            nj_base::eventlog::log(&format!("libvalues: {} ordered in {} us", dim.term(), began.elapsed().as_micros()));
+            Some((list, runs))
         });
     }
     /// The press still waiting for its answer, under the listing it was made on.
@@ -1541,7 +1595,7 @@ impl BrowseState {
         let (key, types, filters) = (section.key, state.item_types, state.query_filters(section.kind));
         self.kick_directory(adapter, false, |a| &a.jump_fetching, |a| &a.jump_result, move |client| {
             let before = client.jf().and_then(|j| j.count_before(key, types, &filters, letter));
-            (vec![(gen, letter, before)], LetterRuns::new())
+            Some((vec![(gen, letter, before)], LetterRuns::new()))
         });
     }
     /// An answer for another press or listing is dropped; a failed one leaves the grid where it is.
@@ -1621,6 +1675,7 @@ impl BrowseState {
                         self.jump = Some(Jump { letter, gen: self.query_gen(), at: None });
                     }
                     LibraryWork::Values(dim) => self.kick_values(adapter, dim),
+                    LibraryWork::PreloadValues { refresh } => self.preload_values(adapter, refresh),
                     LibraryWork::Retry => self.retry_cur_source(),
                     LibraryWork::Commit { .. }
                     | LibraryWork::Hubs { .. }
@@ -2437,7 +2492,7 @@ impl BrowseState {
         gate: &nj_machine::landgate::Gate,
         flag: &AtomicBool,
         mail: &Mutex<Option<DirectoryResult<T>>>,
-        apply: impl FnOnce(&mut SecState, Vec<T>, LetterRuns),
+        apply: impl FnOnce(&mut SecState, Option<Vec<T>>, LetterRuns, u32),
     ) -> bool {
         let taken = crate::stores::take_landing(gate, crate::stores::StoreId::Browse, || {
             mail.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -2448,14 +2503,14 @@ impl BrowseState {
         if result.epoch != self.table_epoch() {
             return false;
         }
-        let DirectoryResult { sec, client, token_gen, library_type, list, runs, .. } = result;
+        let DirectoryResult { sec, client, token_gen, library_type, asked_at, list, runs, .. } = result;
         crate::catalog::commit_if_current(client.id(), client, token_gen, || {
             if self.section_sid(sec) == Some(client.id()) {
                 if let Some(state) = self.state_mut(sec) {
                     if state.library_type != library_type {
                         return false;
                     }
-                    apply(state, list, runs);
+                    apply(state, list, runs, asked_at);
                     return true;
                 }
             }
@@ -2469,8 +2524,8 @@ impl BrowseState {
     }
     #[cfg(test)]
     fn land_directory_owned<T>(&mut self, flag: &AtomicBool,
-        mail: &Mutex<Option<DirectoryResult<T>>>, apply: impl FnOnce(&mut SecState, Vec<T>)) -> bool {
-        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _| apply(state, list))
+        mail: &Mutex<Option<DirectoryResult<T>>>, apply: impl FnOnce(&mut SecState, Option<Vec<T>>)) -> bool {
+        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _, _| apply(state, list))
     }
     fn maybe_spawn_owned(&mut self, adapter: &Arc<BrowseAdapter>) {
         if adapter.fetching.load(Ordering::SeqCst) || self.retry_cd > 0 {
@@ -2555,6 +2610,11 @@ impl BrowseState {
     ) -> crate::stores::StoreOutcome {
         let mut changed = false;
         self.retry_cd = self.retry_cd.saturating_sub(1);
+        for state in &mut self.states {
+            for dim in FilterDim::ALL {
+                state.dims[dim].retry_cd = state.dims[dim].retry_cd.saturating_sub(1);
+            }
+        }
         let discovery = self.land_discovery_owned_with_gate(adapter, gate);
         changed |= discovery.changed;
         let endpoints = discovery.endpoints;
@@ -2564,13 +2624,13 @@ impl BrowseState {
         for dim in FilterDim::ALL {
             changed |= self.land_directory_owned_with_gate(
                 gate,
-                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, runs| {
-                state.land_values(dim, list, runs);
+                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, runs, asked_at| {
+                state.land_values_answer(dim, list, runs, asked_at);
             });
         }
         let mut answer = None;
         if self.land_directory_owned_with_gate(gate, &adapter.jump_fetching, &adapter.jump_result,
-            |_, list, _| answer = list.into_iter().next()) {
+            |_, list, _, _| answer = list.into_iter().flatten().next()) {
             changed |= self.land_jump(answer);
         }
         let page = crate::stores::take_landing(gate, crate::stores::StoreId::Browse, || {
@@ -2590,7 +2650,7 @@ impl BrowseState {
                             return false;
                         }
                         if result.total < 0 {
-                            self.retry_cd = 120;
+                            self.retry_cd = RETRY_CD;
                             if result.gen == self.query_gen() {
                                 if let Some(state) = self.state_mut(result.sec) {
                                     if state.fetch != SecFetch::Failed {
@@ -2865,7 +2925,10 @@ struct DirectoryResult<T> {
     client: &'static crate::catalog::Client,
     token_gen: u32,
     library_type: LibraryType,
-    list: Vec<T>,
+    /// [`SecState::changes`] when the request went out
+    asked_at: u32,
+    /// `None`: the request failed
+    list: Option<Vec<T>>,
     /// A value list's [`LetterRuns`].
     runs: LetterRuns,
 }
@@ -3631,7 +3694,7 @@ pub(crate) fn seed_query_choices_for_owner_test(
     if let Some(section) = state.state_mut(current) {
         section.sorts = Arc::new(sorts);
         section.dims[FilterDim::Genre].values = Arc::new(genres);
-        section.dims[FilterDim::Genre].done = true;
+        section.dims[FilterDim::Genre].fetch = SecFetch::Ready;
     }
 }
 
@@ -3666,7 +3729,8 @@ pub(crate) fn queue_genre_for_owner_test(
         Some(DirectoryResult {
             epoch: state.table_epoch(), sec, client, token_gen: client.token_gen(),
             library_type: state.states[sec].library_type,
-            list: vec![GenreEntry { id: "new".into(), title: "New Genre".into() }],
+            asked_at: 0,
+            list: Some(vec![GenreEntry { id: "new".into(), title: "New Genre".into() }]),
             runs: Vec::new(),
         });
 }
@@ -3770,6 +3834,9 @@ mod library_type_tests;
 
 #[cfg(test)]
 mod filter_read_tests;
+
+#[cfg(test)]
+mod value_preload_tests;
 
 #[cfg(test)]
 #[path = "browse_sort_memory_tests.rs"]
