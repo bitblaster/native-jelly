@@ -3253,17 +3253,15 @@ static GRID_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// frame's own clock, which is why a replay regenerates these steps rather than reading them.
 fn hold_tick(app: &mut App, now: u32) {
     if !app.hold.holding() {
+        crate::ui::hold::set_shelf_pace(0);
         // A new hold logs where its focused card starts (`hold: grid shown=`).
         #[cfg(feature = "devtriggers")]
         GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
         return;
     }
-    // On a poster grid, a step waits until the grid can take it (`ui::focus::grid_step_ready`).
+    // On a wall or a shelf, a step waits until the scroll can take it (`ui::focus::card_step_ready`).
     let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
-    let grid = match app.hold.dir() {
-        Some(dir) if hold_on_grid(app) => Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen)),
-        _ => None,
-    };
+    let grid = app.hold.dir().and_then(|dir| app.pages.held_card_step(&mut app.bridge, dir, screen));
     // A dev build armed for focus logging (`nativejelly-focus`) logs whether a held grid's focused
     // card is on screen, when that changes.
     #[cfg(feature = "devtriggers")]
@@ -3275,7 +3273,9 @@ fn hold_tick(app: &mut App, now: u32) {
         }
     }
     let accelerate = crate::catalog::session::peek().hold_acceleration();
-    if let Some((event, steps)) = app.hold.tick(now, accelerate, grid) {
+    let stepped = app.hold.tick(now, accelerate, grid);
+    crate::ui::hold::set_shelf_pace(app.hold.shelf_pace(accelerate, grid.is_some()));
+    if let Some((event, steps)) = stepped {
         if super::bridge::owns_input(&app.pages) {
             #[cfg(feature = "devtriggers")]
             if crate::focusprobe::armed() {
@@ -3289,13 +3289,6 @@ fn hold_tick(app: &mut App, now: u32) {
             }
         }
     }
-}
-
-/// Focus is on a poster grid (Home's or the Library's) with nothing over it: a hold there keeps at
-/// most `ui::hold::GRID_MAX_PENDING` steps waiting for the grid's scroll.
-fn hold_on_grid(app: &App) -> bool {
-    !app.pages.surface_up()
-        && (app.bridge.home_grid_focused(&app.pages) || super::bridge::Bridge::library_card_focused(&app.pages))
 }
 
 #[cfg(all(test, feature = "hostsim"))]

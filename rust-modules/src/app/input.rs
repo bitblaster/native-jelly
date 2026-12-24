@@ -845,8 +845,8 @@ mod item_menu_player_return_tests;
 /// it is held, [`KeyHold::tick`] lengthens the hold by the frame's time (at most
 /// `ui::hold::MAX_TICK_MS`, so a stalled frame cannot jump it up a tier), asks `ui::hold` how many
 /// steps it is owed by now, and the loop delivers the difference as `Edge::Repeat` events of
-/// [`Source::Hold`], each carrying the hold time. On a poster grid the steps wait in
-/// `ui::hold::GridPending` until the grid is ready for each (`ui::focus::grid_step_ready`). The
+/// [`Source::Hold`], each carrying the hold time. On a wall or a shelf the steps wait
+/// in `ui::hold::GridPending` until the scroll is ready for each (`ui::focus::card_step_ready`). The
 /// steps never wait for the remote: every remote walks the same distance in the same time, and the
 /// gap between two steps of a hold is at most `ui::hold::FIRST_REPEAT_MS` (the press to the first
 /// step), shorter than the scrub's settle time, so — while frames last at most
@@ -936,6 +936,17 @@ impl KeyHold {
         }
     }
 
+    /// The rate a shelf's scroll has to keep up with this frame (`ui::hold::shelf_pace`), after
+    /// [`tick`](Self::tick): the hold's own while it walks a wall or a shelf (`on_cards`) sideways, 0
+    /// otherwise.
+    pub(crate) fn shelf_pace(&self, accelerate: bool, on_cards: bool) -> u32 {
+        use crate::ui::screen::Dir;
+        let sideways = matches!(self.dir(), Some(Dir::Left | Dir::Right));
+        self.held
+            .filter(|held| on_cards && sideways && held.held_ms >= crate::ui::hold::FIRST_REPEAT_MS)
+            .map_or(0, |held| crate::ui::hold::steps_per_s(accelerate, held.held_ms))
+    }
+
     /// The app left the foreground (or the key came up): no step is owed any more.
     pub(crate) fn clear(&mut self) {
         self.end("clear");
@@ -955,7 +966,7 @@ impl KeyHold {
 
     /// The steps to deliver this frame, as the repeat event to deliver that many times.
     /// `accelerate` is the Hold acceleration setting; `grid` is `Some(ready)` when focus is on a
-    /// poster grid, `ready` saying whether it can take a step now.
+    /// wall or a shelf, `ready` saying whether it can take a step now.
     pub(crate) fn tick(&mut self, now: u32, accelerate: bool, grid: Option<bool>)
         -> Option<(nj_machine::machine::InputEvent<u32>, u32)> {
         use crate::ui::hold::{FIRST_REPEAT_MS, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
@@ -974,7 +985,8 @@ impl KeyHold {
         let (sym, wcode, held_ms) = (held.sym, held.wcode, held.held_ms);
         let earned = self.pacer.due(accelerate, held_ms);
         let steps = match grid {
-            None => earned,
+            // What was waiting belonged to the wall or shelf that focus has left.
+            None => { self.grid = crate::ui::hold::GridPending::IDLE; earned }
             Some(ready) => {
                 self.grid.add(earned);
                 u32::from(self.grid.take(ready))
@@ -1891,7 +1903,7 @@ mod edge_scroll_tests {
 #[cfg(test)]
 mod key_hold_tests {
     use super::KeyHold;
-    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN};
+    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN, SDLK_RIGHT};
     use crate::ui::hold::{owed, GRID_MAX_PENDING, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
     use nj_machine::machine::{Edge, InputKind, Source};
 
@@ -1972,6 +1984,30 @@ mod key_hold_tests {
         assert!(!hold.holding(), "past the deadline the key counts as released");
     }
 
+    /// **A shelf's scroll is asked to keep up only with a hold that walks cards sideways**: not with a
+    /// press on its way to its first repeat, a hold up or down, one on a row of controls, or a key
+    /// that has come up.
+    #[test]
+    fn only_a_sideways_hold_on_cards_sets_the_pace_of_a_shelf() {
+        let after = |sym: u32, ms: u32| {
+            let mut hold = KeyHold::IDLE;
+            hold.press(sym, 0, 0);
+            for now in (20..=ms).step_by(20) {
+                hold.beat(sym, now);
+                hold.tick(now, true, Some(true));
+            }
+            hold
+        };
+        assert_eq!(after(SDLK_RIGHT, 380).shelf_pace(true, true), 0, "still a single press");
+        assert_eq!(after(SDLK_RIGHT, 400).shelf_pace(true, true), 8);
+        let mut held = after(SDLK_RIGHT, 10_000);
+        assert_eq!((held.shelf_pace(true, true), held.shelf_pace(false, true)), (80, 8));
+        assert_eq!(held.shelf_pace(true, false), 0, "a row of controls");
+        assert_eq!(after(SDLK_DOWN, 10_000).shelf_pace(true, true), 0, "a hold down a page");
+        held.release(SDLK_RIGHT);
+        assert_eq!(held.shelf_pace(true, true), 0, "released");
+    }
+
     /// A hold whose repeats stop without a key-up stops stepping within `MAX_REPEAT_GAP_MS` of the
     /// last repeat.
     #[test]
@@ -2025,9 +2061,9 @@ mod key_hold_tests {
         assert!(!hold.holding(), "OK is not a held direction");
     }
 
-    /// **On a poster grid the steps wait for the grid** (Leanback's pending moves): at most one per
-    /// ready frame, never more than ten waiting, nothing while the grid is not ready, and nothing
-    /// left over after the key comes up.
+    /// **On a wall or a shelf the steps wait for it** (Leanback's pending moves): at most one per
+    /// ready frame, never more than ten waiting, nothing while it is not ready, and nothing left over
+    /// after focus has left it or the key comes up.
     #[test]
     fn a_grid_takes_one_waiting_step_per_ready_frame() {
         let mut hold = KeyHold::IDLE;
@@ -2043,6 +2079,10 @@ mod key_hold_tests {
         assert_eq!(hold.grid.pending(), GRID_MAX_PENDING);
         hold.beat(SDLK_DOWN, 6_016);
         assert_eq!(hold.tick(6_016, true, Some(true)).map(|(_, n)| n), Some(1), "one per ready frame");
+        assert!(hold.grid.pending() > 0);
+        hold.beat(SDLK_DOWN, 6_032);
+        let _ = hold.tick(6_032, true, None);
+        assert_eq!(hold.grid.pending(), 0, "nothing waits for a wall that focus has left");
         hold.release(SDLK_DOWN);
         assert_eq!(hold.grid.pending(), 0, "a released key drops what was waiting");
     }

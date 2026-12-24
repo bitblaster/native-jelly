@@ -250,6 +250,10 @@ pub(crate) struct CardRow {
     /// Which cell holds focus (`-1` none).
     focus: i32,
     scroll_x: Spring,
+    /// The rate the scroll keeps from a hold until it comes to rest, 0 otherwise. The gentle rate of
+    /// a single press could not stop a scroll at a hold's speed: it would run past the focused card
+    /// after the release.
+    hold_rate: f32,
     lift: Spring,
     /// 0 collapsed / 1 expanded — how much of the focused label block this shelf is currently
     /// reserving. See [`label_band`]; the screens turn it into a row pitch.
@@ -264,7 +268,7 @@ impl CardRow {
     /// Motion read by placement/reveal is behavioral state for an owned, replayable screen.
     /// Destructure exhaustively so adding a field requires revisiting the census.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { pops, focus, scroll_x, lift, band, base_y, free: _ } = self;
+        let Self { pops, focus, scroll_x, hold_rate: _, lift, band, base_y, free: _ } = self;
         c.seq(pops.cells.len());
         for (cell, spring) in &pops.cells { c.u32(*cell as u32).f32(spring.pos).f32(spring.vel); }
         for spring in [scroll_x, lift, band] { c.f32(spring.pos).f32(spring.vel); }
@@ -276,6 +280,7 @@ impl CardRow {
             pops: CellSprings::new(1.0),
             focus: -1,
             scroll_x: Spring::at(0.0),
+            hold_rate: 0.0,
             lift: Spring::at(0.0),
             band: Spring::at(0.0),
             base_y: 0.0,
@@ -301,6 +306,10 @@ impl CardRow {
     /// slot pinning, so entering a row never shuffles tiles that were already visible.
     /// `focused == None` freezes the scroll (a non-focused row holds its position — exactly the
     /// home shelf's behavior), short of the end of a row that lost cells.
+    ///
+    /// While a held key walks the row the scroll keeps up with the hold's own rate
+    /// ([`hold::shelf_pace`](crate::ui::hold::shelf_pace)), so the acceleration sets the speed and not
+    /// the scroll. Only the speed differs: the resting place is the same as a single press's.
     pub(crate) fn update(&mut self, n: usize, focused: Option<usize>, sty: &RowStyle, dt: f32) {
         self.focus = focused.map(|f| f as i32).unwrap_or(-1);
         let scroll = self.scroll_x.pos;
@@ -331,7 +340,14 @@ impl CardRow {
     /// follows it without popping the still.
     pub(crate) fn follow(&mut self, n: usize, at: usize, sty: &RowStyle, dt: f32) {
         if n > 0 && !self.free {
-            self.scroll_x.step(self.scroll_target(at, n, sty), sty.k_scroll, dt);
+            let target = self.scroll_target(at, n, sty);
+            let pace = crate::ui::hold::shelf_pace();
+            self.hold_rate = self.hold_rate.max(crate::ui::hold::shelf_scroll_rate(pace));
+            self.scroll_x.step(target, sty.k_scroll.max(self.hold_rate * self.hold_rate), dt);
+            let resting = (self.scroll_x.pos - target).abs() < 0.1 && (self.scroll_x.vel * dt).abs() < 0.1;
+            if pace == 0 && resting {
+                self.hold_rate = 0.0;
+            }
         }
     }
     /// **How far the row still has to scroll for `focused` to be where it will rest** — live
@@ -373,6 +389,7 @@ impl CardRow {
     /// motion (a spring stepped toward each frame's target would trail it).
     pub(crate) fn glide(&mut self, dx: f32, n: usize, sty: &RowStyle) {
         self.scroll_x.jump((self.scroll_x.pos + dx).clamp(0.0, Self::max_scroll(n, sty)));
+        self.hold_rate = 0.0;
         self.free = true;
     }
     /// The row follows its focused cell again (a key's move along it, a click on one of its cards).
@@ -383,6 +400,7 @@ impl CardRow {
     /// current content because the row may have shrunk while its screen was covered or evicted.
     pub(crate) fn restore_scroll(&mut self, scroll: f32, n: usize, sty: &RowStyle) {
         self.scroll_x.jump(scroll.clamp(0.0, Self::max_scroll(n, sty)));
+        self.hold_rate = 0.0;
     }
     /// The scroll at which the last of `n` cells stands at the right margin.
     fn max_scroll(n: usize, sty: &RowStyle) -> f32 {
@@ -2062,6 +2080,76 @@ mod tests {
         }
     }
 
+    /// Hold Right on a row of `n` cells for at most `ms`, frame by frame as the loop does it (the
+    /// pacing, the pending steps and the readiness check are the loop's own), then release and let the
+    /// row settle. Answers the cell reached, when it was reached, the frames on which the focused cell
+    /// was off screen, and the row.
+    fn hold_right(n: usize, ms: u32, sty: &RowStyle) -> (usize, u32, usize, CardRow) {
+        use crate::ui::{focus, hold, screen::Placed};
+        let screen = Rect::new(0.0, 0.0, SCR_W, SCR_H);
+        let placed = |i: usize, row: &CardRow| {
+            let rect = tile_rect(i, sty.margin_x, sty.w + sty.gap, row.scroll_x(), 400.0, (sty.w, sty.h));
+            Placed { rect, rest_rect: rect, clip: screen, index: Some(i as u32) }
+        };
+        let mut row = CardRow::new();
+        let (mut pacer, mut pending) = (hold::Pacer::IDLE, hold::GridPending::IDLE);
+        let (mut at, mut reached, mut hidden, mut before) = (0, 0, 0, None);
+        for frame in 1.. {
+            let held = (frame as f32 * DT * 1000.0) as u32;
+            if held > ms || at + 1 == n { break }
+            pending.add(pacer.due(true, held));
+            let drawn = placed(at, &row);
+            let still = before == Some((at, drawn.rect.x.to_bits()));
+            before = Some((at, drawn.rect.x.to_bits()));
+            if pending.take(focus::card_step_ready(still, Some(drawn), Some(Some(placed(at + 1, &row))), screen)) {
+                at += 1;
+                reached = held;
+            }
+            hold::set_shelf_pace(if held < hold::FIRST_REPEAT_MS { 0 } else { hold::steps_per_s(true, held) });
+            row.update(n, Some(at), sty, DT);
+            hidden += usize::from(!focus::shown(&placed(at, &row), screen));
+        }
+        hold::set_shelf_pace(0);
+        for _ in 0..240 {
+            row.update(n, Some(at), sty, DT);
+        }
+        (at, reached, hidden, row)
+    }
+
+    /// **The hold's acceleration sets the speed of a shelf, not its scroll.** Held to the end of 300
+    /// cells, focus stays on screen on every frame and arrives within a second of the time the
+    /// tiers alone would take.
+    #[test]
+    fn a_held_key_crosses_a_long_shelf_at_the_speed_of_its_tiers() {
+        let _serial = nj_base::testlock::serial();
+        let tiers = (0..).find(|&ms| crate::ui::hold::owed(true, ms) >= 299).unwrap();
+        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE)] {
+            let (at, reached, hidden, _) = hold_right(300, 60_000, &sty);
+            assert_eq!((at, hidden), (299, 0), "{name}: cell reached, frames with it off screen");
+            assert!(reached <= tiers + 1000, "{name}: {reached} ms, the tiers take {tiers} ms");
+        }
+    }
+
+    /// **A released shelf rests where single presses to the same cell leave it**, whatever the speed
+    /// it was released at.
+    #[test]
+    fn a_released_shelf_rests_where_single_presses_leave_it() {
+        let _serial = nj_base::testlock::serial();
+        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE)] {
+            for ms in [300, 900, 3000, 5000, 9000] {
+                let (at, _, _, held) = hold_right(300, ms, &sty);
+                let mut pressed = CardRow::new();
+                for cell in 0..=at {
+                    for _ in 0..240 {
+                        pressed.update(300, Some(cell), &sty, DT);
+                    }
+                }
+                let off = (held.scroll_x() - pressed.scroll_x()).abs();
+                assert!(off < 0.5, "{name}: held {ms} ms to cell {at}, rests {off} px away");
+            }
+        }
+    }
+
     /// **Every row style leaves the pool room for every cell it can show**, plus four landing off
     /// screen — so a visible cell always has a slot, at any scroll. `max_visible_cells` is checked
     /// against the cells actually counted on screen over a sweep of scrolls.
@@ -2079,11 +2167,9 @@ mod tests {
         }
     }
 
-    /// **What a held key's readiness check reads is pure arithmetic on the index.** The check
-    /// (hold-acceleration's `grid_step_ready`) places the focused cell drawn and at its spring
-    /// target, and a cell one step ahead that may not be drawn yet. A cell's scale depends on nothing
-    /// but the pool, so a cell far off screen answers its rest scale, and a settled focused cell is
-    /// within a pixel of the focus scale its spring target is placed at — past the 24th cell too.
+    /// **A cell's scale is pure arithmetic on its index.** It depends on nothing but the pool, so a
+    /// cell far off screen answers its rest scale, and a settled focused cell is within a pixel of the
+    /// focus scale its spring target is placed at, past the 24th cell too.
     #[test]
     fn a_settled_pop_is_within_a_pixel_of_its_spring_target_at_any_index() {
         for (sty, n) in [(RowStyle::HOME, 24usize), (RowStyle::CAST, 60)] {
