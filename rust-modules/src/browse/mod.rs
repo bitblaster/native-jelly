@@ -864,6 +864,9 @@ impl SecState {
     }
 }
 
+/// How often a pressed letter's count is asked before the press is let go.
+const JUMP_TRIES: u32 = 3;
+
 /// A letter pressed on the strip, and where it starts in the listing of query `gen` once the
 /// server has said. A newer press replaces it; a newer query leaves it unread.
 #[derive(Clone, Copy, Debug)]
@@ -871,6 +874,8 @@ struct Jump {
     letter: char,
     gen: u32,
     at: Option<usize>,
+    /// failed counts so far, and the wait before the next may go out
+    retry: Retry,
 }
 
 /// The main-thread state of Browse. Worker mailboxes and their single-flight atomics live in the
@@ -1091,7 +1096,7 @@ impl BrowseState {
                 adapter.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()).is_some()
             })
             || adapter.jump_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-            || self.jump_to_ask().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
+            || self.jump_waiting().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
             || adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || self.states.iter().any(|state| state.hubs.needs_tick()
                 || FilterDim::ALL.iter().any(|&dim| state.dims[dim].retry.waiting())) {
@@ -1586,12 +1591,12 @@ impl BrowseState {
         });
     }
     /// The press still waiting for its answer, under the listing it was made on.
-    fn jump_to_ask(&self) -> Option<Jump> {
+    fn jump_waiting(&self) -> Option<Jump> {
         self.jump.filter(|jump| jump.at.is_none() && jump.gen == self.query_gen())
     }
     /// One count: how many of the listing sort before the pressed letter.
     fn ask_jump(&self, adapter: &Arc<BrowseAdapter>) {
-        let Some(Jump { letter, gen, .. }) = self.jump_to_ask() else { return };
+        let Some(Jump { letter, gen, .. }) = self.jump_waiting().filter(|jump| !jump.retry.waiting()) else { return };
         let current = self.cur();
         let Some(section) = self.sections.get(current) else { return };
         let Some(state) = self.states.get(current) else { return };
@@ -1601,16 +1606,25 @@ impl BrowseState {
             Some((vec![(gen, letter, before)], LetterRuns::new()))
         });
     }
-    /// An answer for another press or listing is dropped; a failed one leaves the grid where it is.
+    /// An answer for another press or listing is dropped; a failed one is asked again a little later,
+    /// [`JUMP_TRIES`] times in all, and leaves the grid where it is.
     fn land_jump(&mut self, answer: Option<JumpAnswer>) -> bool {
         let Some((gen, letter, before)) = answer else {
             self.jump = None;
             return false;
         };
-        if !self.jump.is_some_and(|jump| (jump.gen, jump.letter) == (gen, letter)) {
+        let Some(jump) = self.jump.as_mut().filter(|jump| (jump.gen, jump.letter) == (gen, letter)) else {
             return false;
+        };
+        match before {
+            Some(at) => jump.at = Some(at.max(0) as usize),
+            None => {
+                jump.retry.failed();
+                if jump.retry.fails() == JUMP_TRIES {
+                    self.jump = None;
+                }
+            }
         }
-        self.jump = before.map(|at| Jump { letter, gen, at: Some(at.max(0) as usize) });
         true
     }
     pub(crate) fn addressed_with_adapter(
@@ -1675,7 +1689,7 @@ impl BrowseState {
                 match work {
                     LibraryWork::Want { lo, hi } => self.want(lo, hi),
                     LibraryWork::Jump(letter) => {
-                        self.jump = Some(Jump { letter, gen: self.query_gen(), at: None });
+                        self.jump = Some(Jump { letter, gen: self.query_gen(), at: None, retry: Retry::READY });
                     }
                     LibraryWork::Values(dim) => self.kick_values(adapter, dim),
                     LibraryWork::PreloadValues { refresh } => self.preload_values(adapter, refresh),
@@ -2622,6 +2636,9 @@ impl BrowseState {
     ) -> crate::stores::StoreOutcome {
         let mut changed = false;
         self.retry.tick(tick.dt_us);
+        if let Some(jump) = &mut self.jump {
+            jump.retry.tick(tick.dt_us);
+        }
         for state in &mut self.states {
             for dim in FilterDim::ALL {
                 state.dims[dim].retry.tick(tick.dt_us);
