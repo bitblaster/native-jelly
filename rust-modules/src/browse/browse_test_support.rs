@@ -340,7 +340,7 @@ pub(super) fn seed_one_source(
         tier: None,
         sections_done,
         counts_done: true,
-        retry_cd: 0,
+        retry: Retry::READY,
     }]);
     0
 }
@@ -376,7 +376,7 @@ pub(super) fn a_source(name: &str, handle: &str, reachable: bool) -> BrowseSourc
         tier: None,
         sections_done: true,
         counts_done: true,
-        retry_cd: 0,
+        retry: Retry::READY,
     }
 }
 // ---- the Home selection: defaults, persistence, and one answer per PROFILE ------------------

@@ -134,7 +134,7 @@ mod tests {
         send(&mut state, &adapter, LibraryWork::Values(FilterDim::Genre));
         assert!(!adapter.values_fetching[FilterDim::Genre].load(Ordering::SeqCst), "failed a moment ago");
         assert!(state.pump_needs_work(&adapter), "the cooldown keeps counting");
-        for _ in 0..RETRY_CD {
+        while state.states[0].dims[FilterDim::Genre].retry.waiting() {
             let _ = state.pump_owned(&adapter);
         }
         send(&mut state, &adapter, PRELOAD);
@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(titles(&state, 0), [["Genre A"], ["Newer"]]);
         assert_eq!(state.states[0].dims[FilterDim::Genre].fetch, SecFetch::Ready);
         let section = &state.states[0];
-        assert!(section.values_stale(FilterDim::Genre) && section.dims[FilterDim::Genre].retry_cd > 0, "it is tried again later");
+        assert!(section.values_stale(FilterDim::Genre) && section.dims[FilterDim::Genre].retry.waiting(), "it is tried again later");
         assert!(!section.values_stale(FilterDim::Tag));
         assert!(state.set_picks(FilterDim::Tag, &["Tag A", "Newer"]), "a chosen tag that left the list can stay chosen");
     }
