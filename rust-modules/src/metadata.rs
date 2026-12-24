@@ -62,6 +62,10 @@ impl<'a> MetadataView<'a> {
     pub(crate) fn season_loading(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
         self.state.page(sid, rk).is_some_and(|page| page.season != 0)
     }
+    /// Has `(sid, rk)` never been read, although it was tried? So it stays while it is tried again.
+    pub(crate) fn detail_unread(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
+        self.state.page(sid, rk).is_some_and(|page| page.detail.is_none() && page.retry.fails() > 0)
+    }
     pub(crate) fn detail_request_status(&self, sid: crate::catalog::ServerId, rk: &str) -> Option<bool> {
         detail_request_status(self.state, sid, rk)
     }
@@ -138,6 +142,11 @@ struct Page {
     done: u32,
     /// The request whose rows have all landed or failed: nothing more arrives for it.
     rows_done: u32,
+    /// The wait before a title whose first read failed is asked for again.
+    retry: crate::catalog::retry::Retry,
+    /// The number of the season the title was opened at, until the title is here: a read that is
+    /// tried again asks for it too.
+    open_at: Option<i64>,
     /// The season that was open when that request went out.
     asked_season: Option<String>,
     /// The season fetch that is out, 0 for none.
@@ -3903,6 +3912,7 @@ fn begin_detail_request(state: &mut MetadataState, adapter: &MetadataAdapter, si
         // Rejected admission owns no queued terminal: settle this new generation synchronously.
         let page = state.bring_forward(sid, rk);
         (page.done, page.rows_done) = (gen, gen);
+        if page.detail.is_none() { page.retry.failed(); }
         nj_base::eventlog::log(&format!("detail: request rk={rk} REFUSED — {} in flight", adapter.detail_landing_ref().inflight(addr.to)));
     }
     (gen, addr, admission)
@@ -3915,13 +3925,19 @@ fn begin_detail_request(state: &mut MetadataState, adapter: &MetadataAdapter, si
 /// must not read the current server (see the fetch block's note), and the page being opened may
 /// belong to a machine that is not the current one at all.
 ///
-/// `open_at` is the number of the season a show is to be shown at. Without one, a refresh asks for the
-/// season the page has open, so the landing changes neither the tab nor the strip under it.
+/// `open_at` is the number of the season a show is to be shown at. Without one, a title that is not
+/// here yet is asked for at the season it was opened at, and a refresh asks for the season the page
+/// has open, so the landing changes neither the tab nor the strip under it.
 fn request_detail(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog::ServerId, rk: &str, open_at: Option<i64>) {
-    let season = open_at.map(OpenSeason::Number).or_else(|| {
-        let d = state.page(sid, rk)?.detail.as_ref()?;
-        d.open_season().map(|rk| OpenSeason::Key(rk.to_owned()))
-    });
+    let page = state.bring_forward(sid, rk);
+    let season = match &page.detail {
+        None => {
+            page.open_at = open_at.or(page.open_at);
+            page.open_at.map(OpenSeason::Number)
+        }
+        Some(d) => open_at.map(OpenSeason::Number)
+            .or_else(|| d.open_season().map(|rk| OpenSeason::Key(rk.to_owned()))),
+    };
     request_detail_with_spawn(state, adapter, sid, rk, |gen| {
         let rk = rk.to_string();
         let adapter = std::sync::Arc::clone(adapter);
@@ -4063,7 +4079,7 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
 /// a landed fetch into its page, the item first and its rows after it, and returns true when anything
 /// was published. A landing whose title is no longer open, or was asked for again since, is dropped.
 pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>,
-    gate: &nj_machine::landgate::Gate) -> bool {
+    gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
     use nj_machine::landing::Lane;
     let pages = &state.pages;
     let want = |key: &DetailKey| pages.iter().any(|page| page.sid == key.0 && page.rk == key.1);
@@ -4099,15 +4115,33 @@ pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sy
             // nothing arrived and nothing will: the spinner is settled, the page keeps its item
             Lane::Dropped(_) | Lane::Refused(_) => None,
         };
+        if !rows && d.is_none() && page.detail.is_none() {
+            page.retry.failed();
+            nj_machine::idle::invalidate();
+        }
         fresh |= if rows { install_landed_rows(state, d) } else { install_landed_detail(state, adapter, d) };
     }
+    retry_unread(state, adapter, dt_us);
     fresh
+}
+
+/// Ask again for the title on top when its first read failed. A title that was read once keeps what
+/// it has, and the player asks for its own itself.
+fn retry_unread(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, dt_us: u32) {
+    let Some(page) = state.pages.last_mut() else { return };
+    page.retry.tick(dt_us);
+    let due = page.detail.is_none() && page.playing.is_none() && page.gen == page.rows_done
+        && page.retry.fails() > 0 && !page.retry.waiting();
+    if due {
+        let (sid, rk) = (page.sid, page.rk.clone());
+        request_detail(state, adapter, sid, &rk, None);
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn pump_detail(state: &mut MetadataState,
     adapter: &std::sync::Arc<MetadataAdapter>) -> bool {
-    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate())
+    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
 }
 
 /// Install the rows that arrived after their item. Only rows the page is still waiting for are
@@ -5779,6 +5813,34 @@ mod beside_tests {
             adapter.run_held_detail_fetches_for_test();
             assert!(super::pump_detail(&mut state, &adapter));
             assert_eq!(shown(&state), opened, "back to {left:?}");
+        }
+    }
+
+    /// A show opened at its second season whose first read failed is there at that season when it is
+    /// read again, by itself or with *Try again*.
+    #[test]
+    fn a_retried_title_opens_at_the_season_it_was_opened_at() {
+        use crate::stores::metadata::MetadataCmd;
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = serve(&[], show);
+        let rk = crate::jf::ids::rating_key(G);
+        for pressed in [false, true] {
+            let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+            *REFUSED.lock().unwrap() = "/Items/";
+            super::run(&mut state, &adapter, MetadataCmd::Open { sid: server.sid, rk: rk.clone(), season: Some(2) });
+            assert_eq!(adapter.run_held_detail_fetches_for_test(), 1);
+            super::pump_detail(&mut state, &adapter);
+            *REFUSED.lock().unwrap() = "";
+            assert!(super::current(&state).is_none());
+            if pressed {
+                super::run(&mut state, &adapter, MetadataCmd::Open { sid: server.sid, rk: rk.clone(), season: None });
+            } else {
+                super::pump_detail_with_gate(&mut state, &adapter, nj_machine::landgate::fixture_gate(), 2_000_000);
+            }
+            assert_eq!(adapter.run_held_detail_fetches_for_test(), 1, "pressed: {pressed}");
+            assert!(super::pump_detail(&mut state, &adapter));
+            assert_eq!(shown(&state), (1, vec![2], 1, 1), "pressed: {pressed}");
         }
     }
 

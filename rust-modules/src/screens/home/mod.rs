@@ -402,7 +402,7 @@ pub(crate) struct HomeScreen {
     cta_available: bool,
     strip_chosen: bool,
     snap: Spring,
-    status_ms: f32,
+    wait: crate::ui::widgets::PageWait,
     hero_pop: CtlPop<HERO_NBTN>,
     backdrop: Backdrop,
     grid: Grid,
@@ -440,7 +440,7 @@ impl HomeScreen {
             cta_available: false,
             strip_chosen: false,
             snap: Spring::at(0.0),
-            status_ms: 0.0,
+            wait: Default::default(),
             hero_pop: CtlPop::new(),
             backdrop: Backdrop::new(),
             grid: Grid::new(),
@@ -962,8 +962,7 @@ impl HomeScreen {
             self.snap_target = 0.0;
             self.snap.jump(0.0);
         }
-        self.status_ms = (self.status_ms + dt * 1000.0)
-            % (crate::ui::widgets::Spinner::PERIOD_MS as f32 * 1000.0);
+        self.wait.tick(matches!(status_read(view), Some((_, StatusKind::Working, _))), t, &mut fx.present());
         self.hero_flip_cd = (self.hero_flip_cd - dt).max(0.0);
         if self.outgoing.is_some() {
             self.hero_slide.step(1.0, K_SLIDE, dt);
@@ -1050,9 +1049,7 @@ impl HomeScreen {
         );
         self.prefetch(view);
 
-        let moving = self.outgoing.is_some()
-            || snap_moving
-            || matches!(status_read(view), Some((_, StatusKind::Working, _)));
+        let moving = self.outgoing.is_some() || snap_moving;
         if moving {
             fx.note(PresentEvent::Motion);
         }
@@ -1545,7 +1542,7 @@ impl HomeScreen {
             return;
         };
         overlay
-            .phase(self.status_ms as u32)
+            .phase(self.wait.ms())
             .focused(focus == Some(Located::Hero(0)))
             .draw(env, p);
     }
@@ -1732,7 +1729,7 @@ impl LogicalState for HomeScreen {
             free: _,
             // A press hand-off from a click to its commit, like `free`.
             reveal_press: _,
-            visible_activation: _, cta_available: _, strip_chosen: _, snap: _, status_ms: _,
+            visible_activation: _, cta_available: _, strip_chosen: _, snap: _, wait: _,
             hero_pop: _, backdrop: _, grid: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
@@ -2467,7 +2464,10 @@ fn status_overlay<'a>(view: HubsView<'_>) -> Option<StatusOverlay<'a>> {
     // Home's hub failure carries no typed cause of its own — it is the same untyped "can't reach
     // the server" verdict as the Library's own, so the two share the glyph rather than one
     // inventing a cause the other doesn't have.
-    let overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::ui::icons::Icon::ServerBadgeMinus);
+    let mut overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::appkit::unread::GLYPH);
+    if let Some(check) = crate::appkit::unread::check(crate::catalog::current_server()).filter(|_| kind == StatusKind::Failed) {
+        overlay = overlay.reason(check);
+    }
     Some(match action {
         Some(label) => overlay.action(label),
         None => overlay,

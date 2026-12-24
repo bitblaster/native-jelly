@@ -82,6 +82,7 @@ pub(crate) struct PlaylistsScreen {
     scroll: crate::ui::Spring,
     /// The cards' focus pop, as every wall's. Presentation, not logical state.
     pops: crate::ui::poster_grid::CardPops,
+    wait: crate::ui::widgets::PageWait,
     preview: Option<browse::Preview>,
     /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
     /// first appeared, so focus follows the item rather than its position.
@@ -113,7 +114,7 @@ impl PlaylistsScreen {
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
             form: FormTable::new(BAND), built: None, edit_scroll: 0.0, ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), preview: None, keys: browse::GridKeys::default() }
+            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), wait: Default::default(), preview: None, keys: browse::GridKeys::default() }
     }
 
     /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
@@ -189,7 +190,8 @@ impl PlaylistsScreen {
                 rows = command(rows, Action::Done, 11, msg::settings_done());
             }
         }
-        if self.notice != Notice::None && matches!(self.page, Page::Lists | Page::Entries | Page::Edit) {
+        // A browsing page has no such row: its Try again is the read-out's (`browse`).
+        if self.notice != Notice::None && !self.browsing() && matches!(self.page, Page::Lists | Page::Edit) {
             rows = command(rows, Action::Retry, 12, msg::settings_retry());
         }
         Form::new().section(rows)
@@ -248,8 +250,12 @@ impl PlaylistsScreen {
             self.form.open(rows, prefer.as_ref());
         }
         self.form.table.list_focused = true;
-        if let Some(key) = self.form.selected_key() {
-            fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: key.0 }));
+        // A whole page that could not be read puts the focus on its Try again; a playlist's page
+        // keeps it on the toolbar, above the part that failed.
+        let seat = if self.page == Page::Lists && self.unread() { Some(browse::RETRY) }
+            else { self.form.selected_key().map(|key| key.0) };
+        if let Some(elem) = seat {
+            fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem }));
         }
         fx.invalidate(Provenance::Input);
     }
@@ -257,10 +263,18 @@ impl PlaylistsScreen {
     fn request<H: AppLike>(&mut self, request: Request, fx: &mut Effects<'_, H>) {
         if self.pending.is_some() { return; }
         let (reply, receipt) = mpsc::channel();
+        // A page asked again from its read-out keeps the failure until the answer, so that its
+        // Try again and the focus on it stay.
+        if !self.unread() { self.notice = Notice::None; }
         self.pending = Some(Pending { request: request.clone(), receipt });
-        self.notice = Notice::None;
         fx.push(Fx::App(AppFx::Playlist { sid: self.sid, request, reply }));
         fx.invalidate(Provenance::Input);
+    }
+
+    /// Read the page's list again.
+    fn reload<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        if matches!(self.page, Page::Edit | Page::Entries) { self.load_entries(fx); }
+        else { self.request(Request::List, fx); }
     }
 
     fn load_entries<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
@@ -294,8 +308,10 @@ impl PlaylistsScreen {
             Err(TryRecvError::Disconnected) => Err(Error::Failed),
             Err(TryRecvError::Empty) => return,
         };
+        let was_unread = self.unread();
         let Some(pending) = self.pending.take() else { return };
         self.preview = None;
+        self.notice = Notice::None;
         let mut seat = self.form.selected_id().cloned();
         match (pending.request, result) {
             (Request::List, Ok(Reply::Lists(lists))) => {
@@ -374,7 +390,9 @@ impl PlaylistsScreen {
             (_, Err(Error::Forbidden)) => self.notice = Notice::Forbidden,
             _ => self.notice = Notice::Failed,
         }
-        if strip_focused && self.browsing() {
+        // Focus is not taken from the tab strip, nor moved by a page that failed once more: its
+        // Try again is where it was.
+        if self.browsing() && (strip_focused || (was_unread && self.unread())) {
             let rows = self.form_rows();
             self.built = Some(self.page);
             self.form.set_or_open(rows, seat.as_ref());
@@ -418,6 +436,8 @@ impl PlaylistsScreen {
         };
         self.page = page;
         self.notice = Notice::None;
+        // A page left with nothing on it may have been one that could not be read.
+        if self.browsing() && self.len() == 0 { self.reload(fx); }
         self.rebuild(seat, fx);
         Handled::Yes
     }
@@ -440,6 +460,7 @@ impl PlaylistsScreen {
             return;
         }
         if self.pending.is_some() { return; }
+        if elem == browse::RETRY && self.browsing() { return self.reload(fx); }
         let Some(index) = self.form.index_of_key(RowKey(elem)) else { return };
         if self.form.activate(index).is_none() { return; }
         let Some(action) = self.form.id_at(index).cloned() else { return };
@@ -518,9 +539,7 @@ impl PlaylistsScreen {
                 self.rebuild(Some(Action::Cancel), fx);
             }
             Action::Cancel => { self.back(fx); }
-            Action::Retry => {
-                if matches!(self.page, Page::Edit | Page::Entries) { self.load_entries(fx); } else { self.request(Request::List, fx); }
-            }
+            Action::Retry => self.reload(fx),
             Action::Done => fx.push(Fx::Nav(NavOp::Dismiss(self.entry))),
         }
     }
@@ -572,6 +591,7 @@ impl PlaylistsScreen {
             ScreenEvent::Tick(t) => {
                 let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
                 self.poll(focus.is_some_and(|e| e >= crate::ui::dispatch::STRIP_BASE), fx);
+                self.wait.tick(self.browsing() && self.len() == 0 && self.pending.is_some(), *t, &mut fx.present());
                 if self.browsing() { self.tick_grid(focus, t.dt(), fx); }
                 else { self.form.table.update(t.dt(), self.layout().sectioned_table().h); }
             }
@@ -1054,6 +1074,7 @@ mod tests {
         reply.send(Err(Error::Forbidden)).unwrap();
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.notice, Notice::Forbidden);
+        assert_eq!(s.status(), msg::jellyfin_playlist_denied(), "a refused edit is said");
         assert_eq!(s.entries.len(), 3);
         assert_eq!(s.page, Page::ConfirmRemove);
     }
@@ -1163,6 +1184,72 @@ mod tests {
         let out = effects(&mut s, |s, fx| s.poll(true, fx));
         assert!(!out.iter().any(|fx| matches!(fx, Fx::Seat(_))));
         assert_eq!(s.form.selected_id(), Some(&Action::List("p".into())));
+    }
+
+    #[test]
+    fn a_page_that_could_not_be_read_focuses_try_again_and_asks_once() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
+        let fail = |s: &mut PlaylistsScreen, sent: Vec<Fx<InnerHost>>| {
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { request: Request::List, reply, .. }) => Some(reply), _ => None,
+            }).unwrap();
+            reply.send(Err(Error::Failed)).unwrap();
+            effects(s, |s, fx| s.poll(false, fx))
+        };
+        let seated = |out: &[Fx<InnerHost>]| out.iter().find_map(|fx| match fx {
+            Fx::Seat(FocusTarget::Elem(key)) => Some(key.elem),
+            _ => None,
+        });
+        let sent = effects(&mut s, |s, fx| s.request(Request::List, fx));
+        let out = fail(&mut s, sent);
+        assert_eq!(seated(&out), Some(browse::RETRY));
+        let sent = effects(&mut s, |s, fx| s.activate(browse::RETRY, fx));
+        assert!(s.unread(), "the control stays while the page is read again");
+        assert!(effects(&mut s, |s, fx| s.activate(browse::RETRY, fx)).is_empty(), "one read at a time");
+        let out = fail(&mut s, sent);
+        assert_eq!(seated(&out), None, "a second failure moves no focus");
+    }
+
+    /// *Try again* that brought a playlist's entries hands the focus to the first one, whose poster
+    /// stands where the read-out's first frame did.
+    #[test]
+    fn try_again_hands_the_focus_to_the_entries_it_brought() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let entries = std::mem::take(&mut s.entries);
+        s.selected = None;
+        install(&mut s, Page::Entries);
+        let mut sent = effects(&mut s, |s, fx| s.load_entries(fx));
+        for answer in [Err(Error::Failed), Ok(Reply::Entries(entries))] {
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { reply, .. }) => Some(reply), _ => None,
+            }).unwrap();
+            reply.send(answer).unwrap();
+            let out = effects(&mut s, |s, fx| s.poll(false, fx));
+            if !s.unread() {
+                assert_eq!(s.form.selected_id(), Some(&Action::Entry("a".into())));
+                assert!(out.iter().any(|fx| matches!(fx, Fx::Seat(_))));
+                return;
+            }
+            sent = effects(&mut s, |s, fx| s.activate(browse::RETRY, fx));
+        }
+        panic!("the entries never arrived");
+    }
+
+    #[test]
+    fn a_failed_refresh_leaves_a_page_with_items_as_it_is() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        install(&mut s, Page::Entries);
+        let reply = effects(&mut s, |s, fx| s.load_entries(fx)).into_iter().find_map(|fx| match fx {
+            Fx::App(AppFx::Playlist { reply, .. }) => Some(reply), _ => None,
+        }).unwrap();
+        reply.send(Err(Error::Failed)).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert!(s.read_out(0).is_none());
+        assert!(s.grid_group(browse::RETRY).is_none());
+        assert!(s.form.index_of(&Action::Retry).is_none());
     }
 
     #[test]

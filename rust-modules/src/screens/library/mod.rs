@@ -210,6 +210,7 @@ pub(crate) struct LibraryScreen {
     page_fade: Xfade,
     grid_fade: Xfade,
     readout: Readout,
+    wait: crate::ui::widgets::PageWait,
     live: bool,
     initial: bool,
     /// The head group the page seated its own focus in, while that seat is still the page's own
@@ -248,7 +249,7 @@ impl LibraryScreen {
             scroll: Spring::at(0.0), scroll_target: 0.0, restore_scroll: None,
             viewports: Vec::new(),
             pending: PendingTransactions::default(), page_fade: Xfade::new(), grid_fade: Xfade::new(),
-            readout: Readout::Loading, live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
+            readout: Readout::Loading, wait: Default::default(), live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
             #[cfg(feature = "devtriggers")]
             dev_pill: None,
             library_capsules: crate::ui::widgets::TabStrip::new(),
@@ -488,12 +489,17 @@ impl LibraryScreen {
         let rows = if rows == 0 && self.grid_fade.is_swapping() && self.readout == Readout::Loading {
             self.layout.rows
         } else { rows };
-        let grid_head = rows > 0 || self.grid_fade.is_swapping()
+        let failed = self.readout == Readout::Failed;
+        // The listing is one part of a page whose shelves are here: its place under its heading stays
+        // from the first frame, so nothing moves when it fails or arrives.
+        let part = self.listing_is_a_part();
+        let rows = if failed { 0 } else { rows };
+        let grid_head = part || rows > 0 || self.grid_fade.is_swapping()
             // An empty answer keeps the heading row: its TYPE chip is how the reader leaves an
             // empty listing (no collections, no episodes) for one that has something in it.
             || (self.section.is_some() && self.wanted_kind.is_none() && self.readout == Readout::Empty);
         let episodes = self.layout.is_episodes();
-        self.layout = if self.readout == Readout::Failed {
+        self.layout = if failed && !part {
             Layout::failed(!self.libraries.is_empty(), &pitches)
         } else { Layout::new(!self.libraries.is_empty(), &pitches, rows, grid_head) }.with_episodes(episodes)
             .with_grid_bands(self.pair.detail.band_geometry());
@@ -508,9 +514,9 @@ impl LibraryScreen {
                 self.scroll.jump(head);
             }
         }
-        self.layout.status = self.readout == Readout::Failed;
+        self.layout.status = failed;
         self.target_layout.status = self.layout.status;
-        self.layout.empty = self.readout == Readout::Empty;
+        self.layout.empty = part || self.readout == Readout::Empty;
         self.target_layout.empty = self.layout.empty;
         self.layout.more = self.more && self.readout == Readout::Grid;
         self.target_layout.more = self.layout.more;
@@ -578,6 +584,8 @@ impl LibraryScreen {
             Some(self.target_layout.shelf_reveal(index))
         } else if matches!(key.elem, TYPE | SORT | FILTER | CLEAR | CLEAR_EMPTY) {
             Some(self.scroll_target.max(self.target_layout.toolbar_rest()).clamp(0.0, self.target_layout.max_scroll()))
+        } else if key.elem == RETRY && self.listing_is_a_part() {
+            Some(self.target_layout.row_reveal(0))
         } else if self.libraries.iter().any(|(elem, _)| *elem == key.elem) || key.elem == RETRY {
             Some(0.0)
         } else { None };
@@ -1075,6 +1083,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     directory.preferred(kind).is_some() || directory.kind_fetch(kind) == SecFetch::Loading
                 });
                 let ready = self.readout != Readout::Loading && !waiting_for_kind;
+                self.wait.tick(self.readout == Readout::Loading, *tick, &mut fx.present());
                 // A section's reveal also waits for the document ABOVE its grid. Its shelves are
                 // a separate fetch that sets the grid's absolute offset, so revealing on the
                 // listing alone drew the grid at the top and then dropped it by the shelves'
@@ -1260,7 +1269,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             let shelf = row_group(row.group, row.elems.len(), Rect::new(MARGIN_X, self.target_layout.shelf_y(index, self.scroll_target) + CARD_DY, SCR_W - 2.0 * MARGIN_X, row_style(row).h), ElemKind::Card);
             out.push(shelf);
         }
-        if self.layout.grid_head {
+        if self.toolbar_shown() {
             let mut toolbar = row_group(self.toolbar, self.toolbar_elems().len(),
                 self.toolbar_chip_rect(self.toolbar_elems()[0], cx, At::SpringTarget), ElemKind::Control);
             if self.at_grid_left(cx) { toolbar.seat = Seat::Projected; }
@@ -1281,7 +1290,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
     fn group_of(&self, elem: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
         if self.libraries.iter().any(|(key, _)| key == elem) { return Some(LIBRARY_GROUP); }
         if let Some(row) = self.shelves.iter().find(|row| row.elems.contains(elem)) { return Some(row.group); }
-        if self.layout.grid_head && self.toolbar_elems().contains(elem) { return Some(self.toolbar); }
+        if self.toolbar_shown() && self.toolbar_elems().contains(elem) { return Some(self.toolbar); }
         if self.status_elem() == Some(*elem) { return Some(STATUS_GROUP); }
         self.pair.group_of(elem, cx)
     }
@@ -1305,7 +1314,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             shelf.elems.iter().position(|key| key == elem).map(|col| (row, col))) {
             if at == At::Drawn { rest_rect = Some(self.shelf_rect(row, col)); }
             self.shelf_rect_at(row, col, cx, at)
-        } else if self.toolbar_elems().contains(elem) && self.layout.grid_head { self.toolbar_chip_rect(*elem, cx, at) }
+        } else if self.toolbar_elems().contains(elem) && self.toolbar_shown() { self.toolbar_chip_rect(*elem, cx, at) }
         else if self.status_elem() == Some(*elem) { self.status_rect(cx)? }
         else { return None };
         Some(Placed { rect, rest_rect: rest_rect.unwrap_or(rect), clip: Rect::new(0.0, crate::ui::widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - crate::ui::widgets::TOP_BAR_BOTTOM), index: None })
@@ -1320,6 +1329,12 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         // A clear control that left with the filters hands its focus to the Filter pill.
         if matches!(want.elem, CLEAR | CLEAR_EMPTY) && self.place(&FILTER, cx, At::SpringTarget).is_some() {
             return self.key(FILTER);
+        }
+        // *Try again* hands the focus to what it brought: the wall, or the way out of an empty answer.
+        if want.elem == RETRY && !self.shelves.is_empty() {
+            let brought = self.pair.detail.elem_at(0).or_else(|| self.status_elem())
+                .or_else(|| self.toolbar_shown().then(|| self.toolbar_elems()[0]));
+            if let Some(elem) = brought { return self.key(elem); }
         }
         if let Some((group, index)) = self.keys.last_place(want.elem) {
             let elems = self.row_elems(Some(group));
@@ -1359,7 +1374,7 @@ impl LibraryScreen {
     fn row_elems(&self, group: Option<GroupId>) -> Vec<u32> {
         match group {
             Some(LIBRARY_GROUP) => self.libraries.iter().map(|(elem, _)| *elem).collect(),
-            Some(group) if group == self.toolbar => self.toolbar_elems().to_vec(),
+            Some(group) if group == self.toolbar && self.toolbar_shown() => self.toolbar_elems().to_vec(),
             Some(STATUS_GROUP) => self.status_elem().into_iter().collect(),
             Some(group) => self.shelves.iter().find(|row| row.group == group)
                 .map(|row| row.elems.clone()).unwrap_or_default(),
@@ -1425,7 +1440,7 @@ impl<H: LibraryLike> Screen<H> for LibraryScreen {
         let mut document = Vec::new();
         if !self.libraries.is_empty() { document.push(LIBRARY_GROUP); }
         for row in &self.shelves { document.push(row.group); }
-        if self.layout.grid_head { document.push(self.toolbar); }
+        if self.toolbar_shown() { document.push(self.toolbar); }
         if self.readout == Readout::Failed { document.push(STATUS_GROUP); }
         if !self.pair.detail.elems.is_empty() { document.push(self.pair.groups_config().detail); }
         for pair in document.windows(2) {
@@ -1433,7 +1448,7 @@ impl<H: LibraryLike> Screen<H> for LibraryScreen {
             out.push(Link { from: pair[1], dir: Dir::Up, to: pair[0] });
         }
         self.pair.links(out);
-        if self.layout.grid_head { out.push(Link { from: self.pair.groups_config().detail, dir: Dir::Left, to: self.toolbar }); }
+        if self.toolbar_shown() { out.push(Link { from: self.pair.groups_config().detail, dir: Dir::Left, to: self.toolbar }); }
         out.push(Link { from: self.toolbar, dir: Dir::Right, to: self.pair.groups_config().master });
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
