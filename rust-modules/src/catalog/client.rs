@@ -135,8 +135,7 @@ pub struct Client {
     /// is. Moves only when a token is revoked (blanked) or admitted after a revocation — the two
     /// edges every change of who is asking passes through, because the registry blanks a slot's
     /// token before a profile switch, a sign-out or a withdrawn plaintext grant re-keys it
-    /// (`servers::revoke_for_profile_switch`, `revoke_for_user_switch`, `revoke_all`,
-    /// `regrade_credentials`). A live token
+    /// (`servers::revoke_for_profile_switch`, `revoke_all`, `regrade_credentials`). A live token
     /// replaced in place by another live one is the same identity's credential refreshed —
     /// discovery re-registering a stored server under plex.tv's current grant — and keeps it.
     /// Read by caches of what a server SERVED rather than of a request string (resident poster
@@ -759,7 +758,7 @@ impl Client {
     ///
     /// This is the Jellyfin API's one door, and so the one place that asks for a compressed
     /// answer, for reads only: an answer that cannot be decoded is asked for again
-    /// (`crate::http`), which a write must never be. Media, images and subtitle files never ask:
+    /// (`crate::http`), which a write must never be, and that server is not asked for another. Media, images and subtitle files never ask:
     /// they go elsewhere, an external subtitle through [`Self::jf_get_file`].
     pub(crate) fn jf_send(
         &self,
@@ -771,7 +770,8 @@ impl Client {
         if !self.may_send() { return None; }
         let mut headers = headers.to_vec();
         // Read per request, so a change applies to the next one.
-        if method == Method::Get && super::session::peek().compress_library_data() {
+        if method == Method::Get && super::session::peek().compress_library_data()
+            && http::compression::worth_asking(&self.origin) {
             headers.push(nj_net::coding::ACCEPT_GZIP);
         }
         http::request_with_body(&self.origin, &self.origin.api(path), method, &headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())
