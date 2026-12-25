@@ -30,7 +30,7 @@ fn content(arg: &crate::screens::registry::ContentArg) -> Value {
     match arg {
         ContentArg::Detail { sid, rk } => json!({"detail":[sid.raw(),rk]}),
         ContentArg::Person { sid, key, guid, name, thumb } => json!({"person":[sid.raw(),key,guid,name,thumb]}),
-        ContentArg::Collection(id) => json!({"collection":[id.sid.raw(),id.rk,id.sec,id.tag,id.name]}),
+        ContentArg::Collection(id) => json!({"collection":[id.sid.raw(),id.rk,id.sec,id.tag,id.name,id.folder]}),
     }
 }
 fn argument(arg: &crate::screens::registry::AppArg) -> Result<Value, &'static str> {
