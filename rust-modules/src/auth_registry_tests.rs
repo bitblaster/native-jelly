@@ -191,7 +191,7 @@ fn a_jellyfin_primary_is_registered_under_its_own_server_id() {
     let _g = nj_base::testlock::serial();
     crate::catalog::reset_servers_for_test();
     crate::jf::seat::reset_for_test();
-    let origin = Origin::parse("http://192.0.2.10:8096").unwrap();
+    let origin = Origin::parse("https://192.0.2.10:8096").unwrap();
     crate::jf::seat::register_with(&origin, crate::jf::seat::Seat {
         server_id: "0123456789abcdef0123456789abcdef".into(), ..Default::default()
     });
@@ -213,7 +213,7 @@ fn a_jellyfin_primary_is_registered_under_its_own_server_id() {
 
     // a Plex primary registers with none, as before: the registry learns it from the server
     crate::catalog::reset_servers_for_test();
-    let plex = Origin::parse("http://192.0.2.20:32400").unwrap();
+    let plex = Origin::parse("https://192.0.2.20:32400").unwrap();
     install_captured_registry(&plex, plex.host(), "tok", None, None, &[], Some("cid"));
     assert_eq!(machine(crate::catalog::current_server()).as_deref(), Some(""));
     crate::jf::seat::reset_for_test();
