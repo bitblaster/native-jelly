@@ -878,7 +878,8 @@ player, transport and tracks auditors, and is counted once in the themes above.
 
 - **Folder views remain unavailable** — `minor` / `medium` — **CLOSED 2026-12-25.**
   Libraries offer a Type selector in All: TV libraries list TV Shows, Seasons, Episodes,
-  Collections and Folders; movie and mixed libraries list Movies, Collections and Folders. The
+  Collections and Folders; movie libraries list Movies, Collections and Folders, and mixed
+  libraries All, Collections and Folders. The
   query sends `type=2|3|4|18` (a movie library's films stay untyped), reloads the selected type's
   sort options, and displays episodes as landscape stills. Folders lists the library's disk
   folders one level at a time (`/Items?ParentId=` without `Recursive`, sub-folders first, then by
