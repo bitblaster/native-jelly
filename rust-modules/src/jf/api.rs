@@ -1176,11 +1176,12 @@ fn tag_values(f: &QueryFiltersLegacy) -> Vec<LibrarySection> {
     f.tags.iter().map(|t| value_row("tag", t.clone(), t)).collect()
 }
 
-/// A folder's direct children (`ParentId` without `Recursive`), of the kinds a folder listing
-/// shows, sub-folders first and each group by name — Z to A when `desc`, folders still first.
+/// A folder's direct children, of the kinds a folder listing shows, sub-folders first and each
+/// group by name — Z to A when `desc`, folders still first. `Recursive=false` is said, not left
+/// out: Jellyfin 12 takes a library asked for `IncludeItemTypes` as recursive when it is missing.
 fn folder_query(parent_guid: &str, desc: bool) -> Q {
     Q::new("/Items").s("ParentId", parent_guid).s("IncludeItemTypes", FOLDER_ITEM_TYPES)
-        .s("SortBy", "IsFolder,SortName").s("SortOrder", if desc { "Ascending,Descending" } else { "Ascending,Ascending" })
+        .b("Recursive", false).s("SortBy", "IsFolder,SortName").s("SortOrder", if desc { "Ascending,Descending" } else { "Ascending,Ascending" })
 }
 
 /// The library and filters a listing is under. The grid's page and a letter's count both pass
@@ -1463,7 +1464,7 @@ mod tests {
     }
 
     /// **The Folders listing is the library's top folder as it is on disk**: its direct children
-    /// (`ParentId` without `Recursive`), only the kinds this app can show, sub-folders first and
+    /// (`ParentId` with `Recursive=false`), only the kinds this app can show, sub-folders first and
     /// then by name; a folder is a folder row with its count and its own image, a film a film row;
     /// the only sort it offers is by name. A folder's own page reads its children the same way.
     #[test]
@@ -1494,7 +1495,8 @@ mod tests {
         assert_eq!(asked.len(), 1, "{asked:?}");
         let asked = &asked[0];
         assert!(asked.contains(&format!("ParentId={VIEW}")), "{asked}");
-        assert!(!asked.contains("Recursive="), "one level, never the whole tree: {asked}");
+        // Said, not left out: Jellyfin 12 takes a library asked for types as recursive by default.
+        assert!(asked.contains("Recursive=false"), "one level, never the whole tree: {asked}");
         assert!(asked.contains("SortBy=IsFolder%2CSortName"), "{asked}");
         assert!(asked.contains("IncludeItemTypes=Folder%2CCollectionFolder%2CMovie%2CSeries%2CSeason%2CEpisode%2CVideo%2CMusicVideo"),
             "only what the app can show, so the server's count is the grid's: {asked}");
@@ -1516,7 +1518,7 @@ mod tests {
         };
         assert_eq!(children.items.len(), 2);
         let asked = server.seen().into_iter().filter(|p| p.starts_with("/Items?")).last().unwrap();
-        assert!(asked.contains(&format!("ParentId={WESTERN}")) && !asked.contains("Recursive=")
+        assert!(asked.contains(&format!("ParentId={WESTERN}")) && asked.contains("Recursive=false")
             && asked.contains("SortBy=IsFolder%2CSortName"), "{asked}");
     }
 }

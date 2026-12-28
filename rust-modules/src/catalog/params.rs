@@ -269,8 +269,8 @@ pub struct SectionQuery<'a> {
     pub include_meta: bool,
     /// List the library's top folder as it is on disk — its direct children, sub-folders first and
     /// then videos, by name — instead of the typed, recursive listing `filters` describe
-    /// ([`crate::browse::LibraryType::Folders`]). A Jellyfin listing: `/Items?ParentId=` without
-    /// `Recursive`.
+    /// ([`crate::browse::LibraryType::Folders`]). A Jellyfin listing: `/Items?ParentId=` with
+    /// `Recursive=false`.
     pub folders: bool,
 }
 

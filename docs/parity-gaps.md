@@ -882,7 +882,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   libraries All, Collections and Folders. The
   query sends `type=2|3|4|18` (a movie library's films stay untyped), reloads the selected type's
   sort options, and displays episodes as landscape stills. Folders lists the library's disk
-  folders one level at a time (`/Items?ParentId=` without `Recursive`, sub-folders first, then by
+  folders one level at a time (`/Items?ParentId=` with `Recursive=false`, sub-folders first, then by
   name; no filters, name sort only), and OK on a folder opens its own page, so BACK walks up.
   *Where:* `browse::LibraryType`, `screens/library/menu.rs`, and `screens/library/layout.rs`.
 
